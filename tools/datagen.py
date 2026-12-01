@@ -27,7 +27,7 @@ import chess
 
 ENGINE = os.environ.get(
     "GOOB_ENGINE",
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "bin","linux", "GOOB-2.2-BETA-native"),
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "bin","linux", "GOOB-3-native"),
 )
 NODES = int(sys.argv[1]) if len(sys.argv) > 1 else 4000
 GAMES = int(sys.argv[2]) if len(sys.argv) > 2 else 20000

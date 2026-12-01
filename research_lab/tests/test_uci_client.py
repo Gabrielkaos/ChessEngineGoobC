@@ -11,7 +11,7 @@ from research_lab.uci_client import (
 
 STARTPOS_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-NATIVE_BIN = os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-2.2-BETA-native")
+NATIVE_BIN = os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-3-native")
 
 
 def test_parse_uci_info_cp():

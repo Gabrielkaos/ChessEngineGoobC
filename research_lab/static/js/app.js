@@ -485,7 +485,7 @@ async function runTraceDiagnostic() {
 
     if (loadingEl) {
         titleEl.innerText = `Profiling current board position (Depth ${depth})...`;
-        subtitleEl.innerText = `Analyzing cutoffs and pruning rates with GOOB 2.2-BETA-native-trace • 0.0s elapsed`;
+        subtitleEl.innerText = `Analyzing cutoffs and pruning rates with GOOB-3-native-trace • 0.0s elapsed`;
         loadingEl.style.display = "flex";
     }
 
@@ -495,7 +495,7 @@ async function runTraceDiagnostic() {
     const timer = setInterval(() => {
         if (subtitleEl) {
             const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
-            subtitleEl.innerText = `Analyzing cutoffs and pruning rates with GOOB 2.2-BETA-native-trace • ${elapsed}s elapsed`;
+            subtitleEl.innerText = `Analyzing cutoffs and pruning rates with GOOB-3-native-trace • ${elapsed}s elapsed`;
         }
     }, 100);
 
@@ -533,7 +533,7 @@ async function runTraceBenchDiagnostic() {
 
     if (loadingEl) {
         titleEl.innerText = "Benchmarking 30 standard positions...";
-        subtitleEl.innerText = "Searching openings, middlegames, and endgames with GOOB 2.2-BETA-native-trace • 0.0s elapsed";
+        subtitleEl.innerText = "Searching openings, middlegames, and endgames with GOOB-3-native-trace • 0.0s elapsed";
         loadingEl.style.display = "flex";
     }
 
@@ -543,7 +543,7 @@ async function runTraceBenchDiagnostic() {
     const timer = setInterval(() => {
         if (subtitleEl) {
             const elapsed = ((performance.now() - startTime) / 1000).toFixed(1);
-            subtitleEl.innerText = `Searching openings, middlegames, and endgames with GOOB 2.2-BETA-native-trace • ${elapsed}s elapsed`;
+            subtitleEl.innerText = `Searching openings, middlegames, and endgames with GOOB-3-native-trace • ${elapsed}s elapsed`;
         }
     }, 100);
 

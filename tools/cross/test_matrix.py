@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import List, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ENGINE_NAME = "GOOB-2.2-BETA"
+ENGINE_NAME = "GOOB-3"
 IMAGE_NAME = os.environ.get("GOOB_CROSS_IMAGE", "goob-cross:latest")
 
 STARTPOS_PERFT4 = 197281
@@ -528,6 +528,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Cross-platform GOOB verification matrix")
     parser.add_argument("--depth", type=int, default=8, help="Bench depth (default: 8)")
     parser.add_argument("--only", default="mac,linux,windows", help="Comma-separated platforms: mac,linux,windows")
+    parser.add_argument("--tiers", default=None, help="Optional comma-separated tier filter (e.g. universal)")
     parser.add_argument("--bench-only", nargs=2, metavar=("PLATFORM", "TIER"), help="Run tools/sprt/bench.py loop on one target")
     parser.add_argument("--cpu", default=None, help="Optional QEMU CPU model for --bench-only")
     args = parser.parse_args()
@@ -541,7 +542,11 @@ def main() -> int:
     if "macos" in selected:
         selected.add("mac")
 
+    tier_filter = {t.strip().lower() for t in args.tiers.split(",") if t.strip()} if args.tiers else None
+
     targets = build_matrix(selected)
+    if tier_filter is not None:
+        targets = [t for t in targets if t.tier.lower() in tier_filter]
     if not targets:
         print("No test targets selected.", file=sys.stderr)
         return 1
@@ -588,13 +593,14 @@ def main() -> int:
             results.append((t.label, "FAIL", 0, 0, dt))
 
     # Verify build + binary format of AVX-512 (x86-64-v4) builds.
-    # Neither Rosetta 2 nor QEMU 10 TCG emulates AVX-512 execution yet, so we
+    # Neither Rosetta 2 nor QEMU TCG emulates AVX-512 execution yet, so we
     # verify compilation, linking, and binary format (plus `compiler` for Linux).
     build_only_checks = []
-    if "linux" in selected:
-        build_only_checks.append(("linux / x86-64-v4 (AVX-512)", f"src/bin/linux/{ENGINE_NAME}-x86-64-v4", "ELF 64-bit LSB"))
-    if "windows" in selected:
-        build_only_checks.append(("windows / x86-64-v4.exe (AVX-512)", f"src/bin/windows/{ENGINE_NAME}-x86-64-v4.exe", "PE32+ executable"))
+    if tier_filter is None or "x86-64-v4" in tier_filter:
+        if "linux" in selected:
+            build_only_checks.append(("linux / x86-64-v4 (AVX-512)", f"src/bin/linux/{ENGINE_NAME}-x86-64-v4", "ELF 64-bit LSB"))
+        if "windows" in selected:
+            build_only_checks.append(("windows / x86-64-v4.exe (AVX-512)", f"src/bin/windows/{ENGINE_NAME}-x86-64-v4.exe", "PE32+ executable"))
 
     for label, rel_bin, substr in build_only_checks:
         bin_path = REPO_ROOT / rel_bin

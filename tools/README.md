@@ -205,8 +205,8 @@ The tooling is divided into three primary operational domains:
 ### 10. Cross-Platform Build & Test Suite ([`tools/cross/`](file:///Users/gabriel/Desktop/ChessEngineGoobC/tools/cross))
 * **Purpose:** Builds and tests macOS (native), Linux x86-64 (GCC + Rosetta/QEMU), and Windows x86-64 `.exe` (MinGW-w64 + Wine) binaries from macOS using Docker/OrbStack.
 * **Key Components:**
-  * [`Dockerfile`](file:///Users/gabriel/Desktop/ChessEngineGoobC/tools/cross/Dockerfile): `debian:trixie-slim` (`linux/amd64`) image with GCC, `gcc-mingw-w64-x86-64`, `qemu-user`, headless `wine`, and Python 3.
-  * [`cross.sh`](file:///Users/gabriel/Desktop/ChessEngineGoobC/tools/cross/cross.sh): CLI driver (`setup`, `build`, `run`, `bench`, `test`, `shell`) mounting `src/weights` read-only.
+  * [`Dockerfile`](file:///Users/gabriel/Desktop/ChessEngineGoobC/tools/cross/Dockerfile): `debian:bookworm-slim` (`linux/amd64`, Debian 12 LTS) image with GCC 12, `gcc-mingw-w64-x86-64`, `qemu-user`, headless `wine`, and Python 3.
+  * [`cross.sh`](file:///Users/gabriel/Desktop/ChessEngineGoobC/tools/cross/cross.sh): CLI driver (`setup`, `build`, `run`, `bench`, `test`, `shell`) building statically linked Linux (`STATIC=1`, Linux ABI 3.2.0+) and Windows binaries while mounting `src/weights` read-only.
   * [`test_matrix.py`](file:///Users/gabriel/Desktop/ChessEngineGoobC/tools/cross/test_matrix.py): Automated matrix verifying binary format, `compiler` ISA/SIMD/PEXT detection, TT unit tests, `perft 4`, bit-exact `eval` and `bench` node counts across all OSes/ISAs, and 2-thread UCI smoke tests.
   * [`README.md`](file:///Users/gabriel/Desktop/ChessEngineGoobC/tools/cross/README.md): Full usage reference.
 * **Usage:**
@@ -433,7 +433,7 @@ GOOB previously used Texel tuning for hand-crafted evaluation terms (PSTs, piece
 1. Build the tunable engine and keep a normal baseline binary:
    ```bash
    make -C src tune
-   make -C src native && cp src/bin/linux/GOOB-2.2-BETA-native tools/sprt/bin/GOOB-base
+   make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-base
    ```
 2. Tune (Ctrl-C pauses, the same command resumes; `--include`/`--exclude` pick parameters):
    ```bash
@@ -442,7 +442,7 @@ GOOB previously used Texel tuning for hand-crafted evaluation terms (PSTs, piece
 3. Write the values into `src/tune.h`, rebuild and SPRT against the baseline:
    ```bash
    python3 tools/spsa/spsa.py apply pruning1
-   make -C src native && cp src/bin/linux/GOOB-2.2-BETA-native tools/sprt/bin/GOOB-tuned
+   make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-tuned
    tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-tuned tools/sprt/bin/GOOB-base spsa-pruning1 6+0.06 6
    ```
 

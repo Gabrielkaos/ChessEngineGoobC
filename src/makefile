@@ -3,22 +3,22 @@
 # =============================================================================
 # Produces one binary per x86-64 ISA tier, named:
 #
-#   Linux  : bin/linux/GOOB-2.2-BETA-universal     (Autodetects AVX-512/AVX2/BMI2)
-#            bin/linux/GOOB-2.2-BETA-x86-64
-#            bin/linux/GOOB-2.2-BETA-x86-64-v2
-#            bin/linux/GOOB-2.2-BETA-x86-64-v3     (BMI2/PEXT)
-#            bin/linux/GOOB-2.2-BETA-x86-64-v4     (AVX-512)
-#            bin/linux/GOOB-2.2-BETA-native         (host-tuned, local dev)
+#   Linux  : bin/linux/GOOB-3-universal     (Autodetects AVX-512/AVX2/BMI2)
+#            bin/linux/GOOB-3-x86-64
+#            bin/linux/GOOB-3-x86-64-v2
+#            bin/linux/GOOB-3-x86-64-v3     (BMI2/PEXT)
+#            bin/linux/GOOB-3-x86-64-v4     (AVX-512)
+#            bin/linux/GOOB-3-native         (host-tuned, local dev)
 #
-#   Windows: bin/windows/GOOB-2.2-BETA-universal.exe
-#            bin/windows/GOOB-2.2-BETA-x86-64.exe
-#            bin/windows/GOOB-2.2-BETA-x86-64-v2.exe
-#            bin/windows/GOOB-2.2-BETA-x86-64-v3.exe
-#            bin/windows/GOOB-2.2-BETA-x86-64-v4.exe
-#            bin/windows/GOOB-2.2-BETA-native.exe
+#   Windows: bin/windows/GOOB-3-universal.exe
+#            bin/windows/GOOB-3-x86-64.exe
+#            bin/windows/GOOB-3-x86-64-v2.exe
+#            bin/windows/GOOB-3-x86-64-v3.exe
+#            bin/windows/GOOB-3-x86-64-v4.exe
+#            bin/windows/GOOB-3-native.exe
 #
-#   macOS  : bin/mac/GOOB-2.2-BETA-apple-silicon   (Apple Silicon arm64, M1-M5+)
-#            bin/mac/GOOB-2.2-BETA-native          (host-tuned, e.g. M5)
+#   macOS  : bin/mac/GOOB-3-apple-silicon   (Apple Silicon arm64, M1-M5+)
+#            bin/mac/GOOB-3-native          (host-tuned, e.g. M5)
 #
 # ISA tier summary
 # -----------------------------------------------------------------------------
@@ -34,7 +34,7 @@
 #  native       : tuned to the host CPU (-mcpu=native on Apple Silicon,
 #                 -march=native on x86-64); for local benchmarking.
 #  tune         : native build with the search constants of tune.h exposed as UCI
-#                 options, for SPSA tuning (bin/<os>/GOOB-2.2-BETA-native-tune).
+#                 options, for SPSA tuning (bin/<os>/GOOB-3-native-tune).
 #
 # Key design decisions
 # -----------------------------------------------------------------------------
@@ -133,7 +133,12 @@ else
     PLATFORM_FLAGS := -DPLATFORM_LINUX
     OUTDIR         := bin/linux
     LTO_FLAG       := -flto=auto
-    LDFLAGS        := -lm $(LTO_FLAG)
+    STATIC         ?= 0
+    ifeq ($(STATIC),1)
+        LDFLAGS    := -lm $(LTO_FLAG) -static
+    else
+        LDFLAGS    := -lm $(LTO_FLAG)
+    endif
 endif
 
 # ARM64 host (Apple Silicon, aarch64 Linux): no x86 tiers on macOS and no
@@ -151,7 +156,7 @@ CC_IS_CLANG := $(if $(findstring clang,$(shell $(CC) --version 2>/dev/null)),1,0
 # ---------------------------------------------------------------------------
 # Source / name settings
 # ---------------------------------------------------------------------------
-NAME        := GOOB-2.2-BETA
+NAME        := GOOB-3
 SRCS        := $(wildcard *.c)
 EVALFILE          ?= weights/quantised.bin
 NNUE_MIRROR       ?= 1

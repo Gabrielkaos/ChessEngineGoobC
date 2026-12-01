@@ -13,7 +13,7 @@ the same asynchronous scheme as OpenBench's SPSA.
   python3 tools/spsa/spsa.py show  <name>             current values vs defaults
   python3 tools/spsa/spsa.py apply <name>             write the values into src/tune.h
 
-The engine must be a `make tune` build (src/bin/linux/GOOB-2.2-BETA-native-tune).
+The engine must be a `make tune` build (src/bin/linux/GOOB-3-native-tune).
 Run state lives in tools/spsa/runs/<name>/ (state.json, history.csv, engine copy).
 See tools/spsa/README.md.
 """
@@ -33,7 +33,7 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RUNS = os.path.join(ROOT, "tools", "spsa", "runs")
-DEFAULT_ENGINE = os.path.join(ROOT, "src", "bin", "linux", "GOOB-2.2-BETA-native-tune")
+DEFAULT_ENGINE = os.path.join(ROOT, "src", "bin", "linux", "GOOB-3-native-tune")
 DEFAULT_BOOK = os.path.join(ROOT, "tools", "book.epd")
 TUNE_H = os.path.join(ROOT, "src", "tune.h")
 SCORE_RE = re.compile(r"Score of plus vs minus: (\d+) - (\d+) - (\d+)")

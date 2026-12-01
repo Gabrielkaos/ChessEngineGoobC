@@ -11,7 +11,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 IMAGE_NAME="${GOOB_CROSS_IMAGE:-goob-cross:latest}"
-ENGINE_NAME="GOOB-2.2-BETA"
+ENGINE_NAME="GOOB-3"
 X86_TIERS=(universal x86-64 x86-64-v2 x86-64-v3 x86-64-v4)
 
 usage() {
@@ -132,8 +132,8 @@ cmd_build() {
             if [ "${#tiers[@]}" -eq 0 ]; then
                 tiers=("${X86_TIERS[@]}")
             fi
-            echo "==> Building Linux x86-64 binaries (${tiers[*]}) in Docker..."
-            docker_run bash -c "make -C src TARGET=linux -j\$(nproc) ${tiers[*]}"
+            echo "==> Building Linux x86-64 binaries (${tiers[*]}) in Docker (static)..."
+            docker_run bash -c "make -C src TARGET=linux STATIC=1 -j\$(nproc) ${tiers[*]}"
             ;;
         windows|win)
             ensure_image
@@ -200,7 +200,7 @@ cmd_run() {
                 exit 1
             fi
             if [ "$tier" = "x86-64-v4" ] && [ -z "$qemu_cpu" ]; then
-                echo "NOTE: x86-64-v4 (AVX-512) cannot execute under Rosetta or QEMU 10 TCG; running anyway (only 'compiler' succeeds)." >&2
+                echo "NOTE: x86-64-v4 (AVX-512) cannot execute under Rosetta or QEMU TCG; running anyway (only 'compiler' succeeds)." >&2
             fi
             if [ -n "$qemu_cpu" ]; then
                 docker_run qemu-x86_64 -cpu "$qemu_cpu" "./$rel_bin" "$@"
@@ -216,7 +216,7 @@ cmd_run() {
                 exit 1
             fi
             if [ "$tier" = "x86-64-v4" ] && [ -z "$qemu_cpu" ]; then
-                echo "NOTE: x86-64-v4.exe (AVX-512) cannot execute under Rosetta/Wine or QEMU 10 TCG." >&2
+                echo "NOTE: x86-64-v4.exe (AVX-512) cannot execute under Rosetta/Wine or QEMU TCG." >&2
             fi
             if [ -n "$qemu_cpu" ]; then
                 docker_run qemu-x86_64 -cpu "$qemu_cpu" /usr/lib/wine/wine64 "./$rel_bin" "$@"

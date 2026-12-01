@@ -6,8 +6,8 @@ Everything you need to decide whether a branch is worth merging. Past results ar
 ## 1. Build the two binaries
 
 ```bash
-git checkout main && make -C src native -j8 && cp src/bin/linux/GOOB-2.2-BETA-native tools/sprt/bin/GOOB-base
-git checkout search/my-idea && make -C src native -j8 && cp src/bin/linux/GOOB-2.2-BETA-native tools/sprt/bin/GOOB-my-idea
+git checkout main && make -C src native -j8 && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-base
+git checkout search/my-idea && make -C src native -j8 && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-my-idea
 ```
 
 Always compare against a `GOOB-base` built from the same `main` the branch started from, with

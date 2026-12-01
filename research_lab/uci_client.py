@@ -28,9 +28,9 @@ ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 def discover_engines() -> List[EngineInfo]:
     """Scans repository for available Goob builds and inspects their UCI capabilities."""
     candidates = [
-        ("goob-native", "GOOB 2.2-BETA (Native)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-2.2-BETA-native"), "release"),
-        ("goob-trace", "GOOB 2.2-BETA (Trace Diagnostics)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-2.2-BETA-native-trace"), "trace"),
-        ("goob-tune", "GOOB 2.2-BETA (SPSA Tune Build)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-2.2-BETA-native-tune"), "tune"),
+        ("goob-native", "GOOB 3 (Native)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-3-native"), "release"),
+        ("goob-trace", "GOOB 3 (Trace Diagnostics)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-3-native-trace"), "trace"),
+        ("goob-tune", "GOOB 3 (SPSA Tune Build)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-3-native-tune"), "tune"),
         ("goob-2.1-linux", "GOOB 2.1 Linux x64 (Reference Baseline)", os.path.join(ROOT_DIR, "bin", "GOOB-2.1-linux-x64"), "legacy"),
         # Local reference engines
         ("stockfish-19", "Stockfish 19", os.path.join(ROOT_DIR, "Stockfish-sf_19", "stockfish-linux-x86-64-universal"), "reference"),

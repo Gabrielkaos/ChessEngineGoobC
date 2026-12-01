@@ -9,7 +9,7 @@
 #   - Wine (wine64 for executing Windows .exe binaries)
 #   - Python 3 + file (for automated cross-platform verification)
 
-FROM debian:trixie-slim
+FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV WINEARCH=win64

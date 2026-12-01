@@ -10,7 +10,7 @@ import torch.nn as nn
 
 # 1. Load PyTorch model with GOOB NNUE weights (supports GOOBNNUE v2 trailer)
 NET_PATH = os.environ.get("GOOB_NET", "src/weights/quantised.bin")
-BIN_PATH = os.environ.get("GOOB_BIN", "./src/bin/linux/GOOB-2.2-BETA-native")
+BIN_PATH = os.environ.get("GOOB_BIN", "./src/bin/linux/GOOB-3-native")
 
 file_size = os.path.getsize(NET_PATH)
 MIRROR = False

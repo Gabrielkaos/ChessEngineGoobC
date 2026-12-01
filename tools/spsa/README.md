@@ -25,7 +25,7 @@ Contents:
 ## Quick start
 
 ```bash
-# 1. Build the tunable engine (src/bin/linux/GOOB-2.2-BETA-native-tune)
+# 1. Build the tunable engine (src/bin/linux/GOOB-3-native-tune)
 make -C src tune
 
 # 2. Start a run named "pruning1" (Ctrl-C pauses it; the same command resumes it)
@@ -145,13 +145,13 @@ change (AGENTS.md).
 
 ```bash
 # 1. BEFORE applying: build the current engine as the baseline
-make -C src native && cp src/bin/linux/GOOB-2.2-BETA-native tools/sprt/bin/GOOB-base
+make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-base
 
 # 2. Write the tuned values into src/tune.h
 python3 tools/spsa/spsa.py apply pruning1
 
 # 3. Rebuild the normal engine with them
-make -C src native && cp src/bin/linux/GOOB-2.2-BETA-native tools/sprt/bin/GOOB-tuned
+make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-tuned
 
 # 4. Sanity bench, then SPRT tuned vs baseline
 python3 tools/sprt/bench.py tools/sprt/bin/GOOB-tuned 12
@@ -219,7 +219,7 @@ widen it in `tune.h` and tune again (this was done for `NMPBase`,
 
 | Option | Default | Meaning |
 | :--- | :--- | :--- |
-| `--engine` | `src/bin/linux/GOOB-2.2-BETA-native-tune` | `make tune` binary; copied into the run directory on the first start |
+| `--engine` | `src/bin/linux/GOOB-3-native-tune` | `make tune` binary; copied into the run directory on the first start |
 | `--iterations` | `5000` | SPSA iterations `N` (fixes the gain schedule) |
 | `--pairs` | `2` | game pairs per iteration (4 games) |
 | `--tc` | `5+0.05` | cutechess time control |
@@ -249,7 +249,7 @@ To start over, delete `tools/spsa/runs/<name>/` or use a new name.
 * Normal builds (`make native`, `make universal`, ...) turn each entry into a
   compile-time constant (an `enum`), so release binaries are unaffected.
 * `make tune` (native build with `-DTUNE`, binary
-  `src/bin/linux/GOOB-2.2-BETA-native-tune`) turns them into globals and adds:
+  `src/bin/linux/GOOB-3-native-tune`) turns them into globals and adds:
   * one UCI `spin` option per parameter (`setoption name LMRBase value 80`),
     clamped to `[min, max]`. `LMRBase`/`LMRDivisor` rebuild the LMR table;
   * the `spsa` command (after `uci`), which prints the table in OpenBench's

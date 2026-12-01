@@ -405,19 +405,19 @@ def find_default_engine() -> str:
         return env
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    repo_eng = os.path.join(repo_root, "src", "bin", "linux", "GOOB-2.2-BETA-native")
+    repo_eng = os.path.join(repo_root, "src", "bin", "linux", "GOOB-3-native")
     if os.path.exists(repo_eng):
         return repo_eng
 
-    desktop_new = os.path.expanduser("~/Desktop/engines/GOOB-2.2-BETA-native-NEW")
+    desktop_new = os.path.expanduser("~/Desktop/engines/GOOB-3-native-NEW")
     if os.path.exists(desktop_new):
         return desktop_new
 
-    desktop_old = os.path.expanduser("~/Desktop/engines/GOOB-2.2-BETA-native-OLD")
+    desktop_old = os.path.expanduser("~/Desktop/engines/GOOB-3-native-OLD")
     if os.path.exists(desktop_old):
         return desktop_old
 
-    return "GOOB-2.2-BETA-native"
+    return "GOOB-3-native"
 
 
 def load_opening_book(book_path: str):

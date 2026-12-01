@@ -79,7 +79,7 @@ typedef int16_t ContCorrectionTable[6][64][6][64];
 
 #define NAME "GOOB"
 #define AUTHOR "Gabriel Montes"
-#define VER "2.2-BETA"
+#define VER "3"
 
 #define START_FEN "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 #define MVFLAGEP 0x40000

@@ -244,22 +244,22 @@ def resolve_engine_path(user_path: Optional[str] = None) -> str:
             return cand
 
     candidates = [
-        os.path.join(root_dir, "src", "bin", "linux", "GOOB-2.2-BETA-native-trace"),
-        os.path.join(root_dir, "src", "bin", "linux", "GOOB-2.2-BETA-native"),
-        os.path.join(root_dir, "src", "bin", "windows", "GOOB-2.2-BETA-native-trace.exe"),
-        os.path.join(root_dir, "src", "bin", "windows", "GOOB-2.2-BETA-native.exe"),
-        os.path.join(root_dir, "src", "bin", "linux", "GOOB-2.2-BETA-universal-trace"),
-        os.path.join(root_dir, "src", "bin", "linux", "GOOB-2.2-BETA-universal"),
-        os.path.join(root_dir, "src", "bin", "windows", "GOOB-2.2-BETA-universal.exe"),
-        os.path.join(root_dir, "bin", "linux", "GOOB-2.2-BETA-native-trace"),
-        os.path.join(root_dir, "bin", "linux", "GOOB-2.2-BETA-native"),
+        os.path.join(root_dir, "src", "bin", "linux", "GOOB-3-native-trace"),
+        os.path.join(root_dir, "src", "bin", "linux", "GOOB-3-native"),
+        os.path.join(root_dir, "src", "bin", "windows", "GOOB-3-native-trace.exe"),
+        os.path.join(root_dir, "src", "bin", "windows", "GOOB-3-native.exe"),
+        os.path.join(root_dir, "src", "bin", "linux", "GOOB-3-universal-trace"),
+        os.path.join(root_dir, "src", "bin", "linux", "GOOB-3-universal"),
+        os.path.join(root_dir, "src", "bin", "windows", "GOOB-3-universal.exe"),
+        os.path.join(root_dir, "bin", "linux", "GOOB-3-native-trace"),
+        os.path.join(root_dir, "bin", "linux", "GOOB-3-native"),
     ]
 
     for cand in candidates:
         if os.path.isfile(cand):
             return cand
 
-    return os.path.join(root_dir, "src", "bin", "linux", "GOOB-2.2-BETA-native")
+    return os.path.join(root_dir, "src", "bin", "linux", "GOOB-3-native")
 
 
 class EngineRunner:

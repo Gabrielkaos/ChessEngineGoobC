@@ -44,7 +44,7 @@ SUITE_PRESETS = {
     "wac": os.path.join(SUITES_DIR, "wac.epd"),
 }
 
-DEFAULT_ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "bin", "linux", "GOOB-2.2-BETA-native")
+DEFAULT_ENGINE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "bin", "linux", "GOOB-3-native")
 
 BK_TACTICAL_IDS = {"BK.01", "BK.04", "BK.05", "BK.06", "BK.07", "BK.10", "BK.12", "BK.14", "BK.15", "BK.17", "BK.18", "BK.21"}
 

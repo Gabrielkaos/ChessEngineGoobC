@@ -109,7 +109,7 @@ void init_cpu_features(void) {
 }
 
 void print_compiler_info(void) {
-    printf("GOOB 2.2-BETA by Gabriel Montes\n\n");
+    printf("GOOB 3 by Gabriel Montes\n\n");
 #if defined(UNIVERSAL_BUILD)
     printf("Binary type                : Universal Multi-ISA Binary\n");
 #else

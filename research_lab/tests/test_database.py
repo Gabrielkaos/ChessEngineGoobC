@@ -82,7 +82,7 @@ def test_experiments_crud(temp_db):
         "title": "SPRT Goob vs Baseline",
         "exp_type": "sprt",
         "status": "completed",
-        "binary_name": "GOOB-2.2-BETA-native",
+        "binary_name": "GOOB-3-native",
         "settings": {"tc": "6+0.06", "rounds": 100},
         "results": {"wins": 45, "losses": 30, "draws": 25, "elo_diff": 52.3},
         "notes": "Passed H1"

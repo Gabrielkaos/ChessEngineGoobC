@@ -5,11 +5,11 @@ Build, run, and verify **macOS**, **Linux (x86-64)**, and **Windows (x86-64 `.ex
 ## How It Works
 
 * **macOS binaries** (`apple-silicon`, `native`) compile and run natively on the host Mac with Apple Clang.
-* **Linux x86-64 binaries** (`universal`, `x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`) compile inside the `goob-cross:latest` (`linux/amd64`, Debian Trixie) container using GCC 14.
+* **Linux x86-64 binaries** (`universal`, `x86-64`, `x86-64-v2`, `x86-64-v3`, `x86-64-v4`) compile inside the `goob-cross:latest` (`linux/amd64`, Debian 12 Bookworm) container using GCC 12 with `STATIC=1` (statically linked, Linux kernel ABI 3.2.0+, zero shared `glibc` runtime dependencies for maximum compatibility across older and newer Linux distros).
   * `universal`, `x86-64`, `x86-64-v2`, and `x86-64-v3` (AVX2 + BMI2/PEXT) execute directly via Rosetta 2.
   * `universal` runtime CPUID dispatch across `x86-64` (SSE2), `SSE4.2`, `AVX2` (without BMI2), and `AVX2-BMI2` is additionally verified under `qemu-x86_64` with explicit `-cpu` models (`qemu64`, `Nehalem`, `Haswell,-bmi2,-hle,-rtm`, `Haswell,-hle,-rtm`).
 * **Windows x86-64 binaries** (`universal.exe`, `x86-64.exe`, `x86-64-v2.exe`, `x86-64-v3.exe`, `x86-64-v4.exe`) cross-compile inside the container using `x86_64-w64-mingw32-gcc` (statically linked, 16 MB stack) and execute under Wine (`wine`) with a pre-initialized headless 64-bit prefix.
-* **AVX-512 (`x86-64-v4`)**: compiled, linked, and format-checked for both Linux and Windows; AVX-512 instruction execution is not yet supported by Rosetta 2 or QEMU 10 TCG.
+* **AVX-512 (`x86-64-v4`)**: compiled, linked, and format-checked for both Linux and Windows; AVX-512 instruction execution is not yet supported by Rosetta 2 or QEMU TCG.
 * **NNUE Weight Safety**: `src/weights` is always bind-mounted **read-only** (`:ro`) inside the container.
 
 ## Quick Start
