@@ -1,0 +1,227 @@
+# GOOB 4 Development Plan
+
+Follows **GOOB 3** (`tag: 3.0`, release commit `a6c9dca` / verification `15e1eff`), [`NNUE_IMPROVEMENT_PLAN_ROUND2.md`](NNUE_IMPROVEMENT_PLAN_ROUND2.md), [`nnue_results_log.md`](nnue_results_log.md), and [`search_pr_evaluations_oct2026.md`](search_pr_evaluations_oct2026.md).
+
+GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games at `6+0.06`), backed by 54 search evaluation rounds and a custom-trained `(768x4 -> 1024)x2 -> 1x8` SCReLU NNUE. Progress stalled near the end of the cycle because individual search tweaks dropped to +1–5 Elo while the NNUE training pipeline hit a warm-start and architecture ceiling. This plan targets the specific bottlenecks holding GOOB 3 back to break through the plateau for **GOOB 4**.
+
+---
+
+> **Status (update as phases complete):**
+> - **Phase 0 (Baseline freeze & hardware check):** Pending
+> - **Phase 1 (Quick wins in search, LMR, Time Management, and SPSA `full3`):** Pending
+> - **Phase 2 (Multi-thread Lazy SMP overhaul — per-thread tables & diversification):** Pending
+> - **Phase 3 (From-scratch NNUE pipeline, calibration, CUDA trainer, Lichess taper, Datagen v3):** Pending
+> - **Phase 4 (NNUE architecture upgrade — Pairwise / L2-L3 head / 8–16 king buckets / Dual-net):** Pending
+> - **Phase 5 (Post-net SPSA `full4`, NPS profiling, cross-platform GOOB 4 verification):** Pending
+
+---
+
+## Baseline Snapshot (GOOB 3)
+
+| Item | GOOB 3 Value | Source |
+| :--- | :--- | :--- |
+| **Release Tag / Commit** | `3.0` (`a6c9dca`, verification `15e1eff`) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
+| **Production NNUE** | Gen-3 (`exp_r2_gen3/A`), `6,326,336` bytes, SHA-256 `7f18a0fb...` | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
+| **NNUE Topology** | `(768x4 -> 1024)x2 -> 1x8` SCReLU, `NNUE_MIRROR=1`, `NNUE_KING_BUCKETS=4`, Finny cache | [`src/nnue_loader.h`](../src/nnue_loader.h) |
+| **Built-in `bench 12` (30 pos)** | `1,515,605` nodes (`2,626,698` nps on Apple Silicon `arm64` universal) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
+| **`tools/sprt/bench.py` (16 pos, d12)** | `680,105` nodes (`2,720,420` nps on Apple Silicon `arm64` universal) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
+| **Release Strength Match** | `+504.32 ± 48.49 Elo` vs GOOB 2.1 (`451W - 3L - 46D`, 500 games, `6+0.06`, 1T, 32 MB) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
+
+---
+
+## 1. Plateau Diagnosis (Grounded in GOOB 3 Logs & Code)
+
+Inspecting the Round 2 NNUE logs, search PR evaluations, and `src/` reveals **why** progress slowed down and where the largest unclaimed Elo remains:
+
+### 1.1 Search Maturity
+* After **54 PR evaluation rounds** ([`search_pr_evaluations_oct2026.md`](search_pr_evaluations_oct2026.md)), the major +10–30 Elo search fundamentals (PVS, aspiration windows, `excludedMove` singular + double/triple extensions, ProbCut with QSearch pre-filter, NMP verification with `cutNode` alternation, Cuckoo upcoming repetition, 4-table correction history, from-to butterfly + continuation + pawn history, check-evasion move picker) are already implemented and verified.
+* Individual search ideas naturally yield **+1–5 Elo** at this stage, so trying to push another +50 Elo purely from ad-hoc search heuristics will feel like a plateau.
+
+### 1.2 NNUE Training Loop & Architecture Ceiling
+In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experiment stalled under the same training setup:
+* **Gen-4** (`+0.1 ± 2.9` Elo, stopped at 17,526 games), **Gen-5 at 10k nodes** (`-2.16 ± 3.77` Elo, H0 rejected), and **8 king buckets (`K8`)** (`-6.75 ± 5.66` Elo, H0 rejected) all failed despite lower validation MSE.
+* **Warm-start trap:** The from-scratch budget check (`3B samples` on the Gen-3 mix, `lr 1e-3 -> 1e-6`) lost **`-44.45 ± 12.76` Elo** against the Gen-3 net. Because GOOB 3's net depends on its long warm-start chain, any architecture change trained from scratch in PyTorch at that budget starts ~44 Elo behind.
+* **Root causes in the data & trainer ([`nnue_dataset.py`](../tools/nnue_project/scripts/nnue_dataset.py), [`train.py`](../tools/nnue_project/scripts/train.py), [`nnue_results_log.md`](nnue_results_log.md)):**
+  1. **Severe WDL scale mismatch:** Phase 1 and Phase 6 audits measured GOOB's actual cp-to-outcome scale at **`K = 141–164`** (`K = 152.5` on Gen-3, `K = 164.2` on Gen-4), yet [`nnue_dataset.py`](../tools/nnue_project/scripts/nnue_dataset.py#L171) still maps evals using `CP_SCALE = 400.0` (`sigmoid(cp_stm / 400)`) and blends with `0 / 0.5 / 1` WDL outcomes (`wdl_lambda = 0.75`). At +300 cp, GOOB wins ~87–90% of games, while `sigmoid(300 / 400) = 0.68`.
+  2. **Plain MSE (`p = 2.0`) loss:** [`train.py`](../tools/nnue_project/scripts/train.py#L463) uses standard `nn.MSELoss()`, whereas modern NNUE trainers typically use power-law loss (`|pred - y|^2.5` or `2.6`) to focus capacity on decisive/close errors.
+  3. **75% static Lichess anchor:** Despite generating ~200M self-play positions across `Gen-2..5` (~50M per generation), every training mix kept **75% Lichess** (`data/train.bin`: Stockfish-labeled, no WDL results, only `1.7%` bucket-0 endgames vs `5.9%` in self-play).
+  4. **Unbalanced datagen book:** `tools/book.epd` (and the training-machine split `book_datagen.epd` logged in Round 2) is UHO-skewed with a **+97 cp mean White advantage**, giving Gen-3 (`50.8%` White wins vs `20.9%` Black wins) and Gen-4 (`49.7%` vs `20.9%`) heavily lopsided game outcomes.
+  5. **Training throughput bottleneck:** PyTorch in `train.py` runs at **~270k–285k samples/s** on the GTX 1660 SUPER. A specialized CUDA sparse-NNUE trainer (such as `bullet` or custom CUDA kernels) achieves **2M–5M+ pos/s** on the same class of GPU, making multi-billion-sample from-scratch runs practical.
+  6. **No cross-perspective nonlinearity:** `(768x4 -> 1024)x2 -> 1x8` concatenates `[us_act | them_act]` into a single linear dot product per material bucket. White's and Black's accumulators never interact nonlinearly before the output.
+  7. **Hardware note:** During the Round 2 from-scratch run, a non-ECC RAM page-cache bit-flip corrupted record `13,170,027` in RAM (`0x00 -> 0x80` on square f8). Memory stability must be verified before long GOOB 4 training runs.
+
+### 1.3 Unexploited Search, Tuning, and SMP Gaps in `src/`
+* **Coarse LMR adjustments:** Round 29 converted `LMRTable` to `1024`-scaled fixed-point (`1024 = 1 ply`), yet [`src/search.c`](../src/search.c#L815-L832) still uses rigid `±1024` integer steps for `!improving`, `!pvNode`, `inCheck`, `isSpecial`, `cutNode`, and `ttCapture`.
+* **Stale SPSA & hardcoded heuristics:** The last merged full SPSA was `full1` (Round 24; `full2` in Round 28 was stopped at +0.61 ± 2.48 Elo before Rounds 29–54 rewrote ProbCut, fixed-point LMR, check evasions, from-to history, TT fail-low preservation, NMP `cutNode`, and capture-history SEE). Moreover, several high-impact constants are **not** in [`src/tune.h`](../src/tune.h):
+  * Time management formulas in [`src/uci.c`](../src/uci.c#L505-L537) and [`src/search.c`](../src/search.c#L1461-L1493) (still un-tuned Stockfish constants).
+  * `LateMovePruningCounts[2][9]` in [`src/search.h`](../src/search.h#L20-L23).
+  * `CORR_UP_PAWN_W`, `CORR_UP_MINOR_W`, `CORR_UP_NONPAWN_W` in [`src/correction.c`](../src/correction.c#L27-L29).
+  * Move-ordering constants (`MVVAugment` in [`src/movepicker.c`](../src/movepicker.c#L11), `SEEPieceValues`, and per-slot continuation history weights).
+* **No material/endgame eval scaling:** GOOB only deflates eval on the 50-move clock (`adjustEvalOnFmr` in [`src/search.c`](../src/search.c#L131-L134)), with no drawish-endgame or material-phase scaling.
+* **Multi-thread Lazy SMP bottleneck:** In [`src/board.h`](../src/board.h#L98-L108), `S_SHARED_TABLES` shares **all** history and correction tables (`continuation`, `chist`, `histtable`, `cmtable`, `pawnCorrHist`, `nonPawnCorrHist`, `minorCorrHist`, `pawnHist`, `contCorrHist`) globally across all worker threads:
+  * Every beta cutoff and correction update causes cross-core cache-line invalidations and non-atomic `int16_t` data races.
+  * Threads cannot diverge naturally via independent histories; the only thread diversification in [`src/search.c`](../src/search.c#L1283) is `ScoreWindow + (threadNum % 8)`.
+
+---
+
+## 2. Hard Rules & Previously Rejected Ideas
+
+### 2.1 Development Constraints (from `AGENTS.md`)
+1. **NNUE Protection:** Never overwrite, delete, modify, or replace existing datasets, weights, checkpoints, or generated artifacts (`data/`, `data_gen*/`, `checkpoints/`, `src/weights/quantised*.bin`). Always write new runs to new directories (e.g., `data_gen6/`, `checkpoints/goob4_*/`).
+2. **Reference Sources:** Use only the local reference engines (`Stockfish-sf_19`, `berserk-14`, `Ethereal-14.00`, `Ethereal-12.75`, `Schoenemann-0.5.0`, `c4ke-main`) — do not search the web for chess-engine implementations.
+3. **One Logical Change per PR/SPRT:** Never bundle unrelated search or NNUE changes into one test.
+4. **Correctness Before Elo:** Every `src/` change must pass:
+   * `perft` / `perfttest`
+   * Built-in `test` (7 TT unit tests)
+   * `eval` symmetry checks (`Eval` == `Eval Mirrored` == `Eval H-Mirrored` on symmetric/startpos)
+   * `tools/test_incremental` (if NNUE or `makemove.c` changed)
+   * `python3 tools/sprt/bench.py <binary> 12`
+5. **Testing Gates (`tools/sprt/run_sprt.sh`):**
+   * Standard SPRT or >= 500-game match against the exact pre-change baseline (`Hash`, `Threads`, `TC`, `Book` identical).
+   * Confirm major search/NNUE changes at **LTC** (`30+0.3` or `60+0.6`), not just bullet STC (`5+0.05`).
+   * Test SMP changes at **`Threads=4` or `8`** in addition to 1-thread non-regression.
+6. **Documentation Sync:** Keep `src/README.md` and `tools/README.md` (and `tools/nnue_project/README.md`) synchronized whenever `src/` or `tools/` changes.
+
+### 2.2 Previously Rejected Ideas (Do Not Re-Test Unchanged)
+| Experiment | Round / Log | Outcome | Only Revisit If... |
+| :--- | :--- | :--- | :--- |
+| `search/tt-value-as-eval` | Search PR 1 | `-25.9 ± 16.4` Elo | Never replace static eval inputs (`improving`, hindsight) with bounded TT scores |
+| `search/history-updates` (capture-cutoff quiet malus) | Search PR 2 | `-17.4 ± 25.5` Elo | N/A |
+| `search/qs-checks` | Search Round 3 | `-4.3 ± 9.6` Elo | Only with strict check-evasion pruning / selective checks |
+| `search/qsearch-tt-store` | Search PR 3 | Slight negative | N/A |
+| `search/ttPv` flag in LMR | Search Round 19 | Rejected | After SPSA / fractional LMR overhaul |
+| `search/cutoff-count` LMR | Search Round 20 | Rejected | N/A |
+| `search/opponent-worsening-rfp` | Search Round 23 | Rejected | N/A |
+| `Razoring` / `Surprise-SRD` / `STAGE_FOLLOWUP_MOVE` | Search Rounds 17, 24, 42 | Removed via ablation/SPRT | Do not re-add |
+| `fix/history-color-aliasing` (all tables doubled) | Search Round 35 | `+0.43 ± 2.03` (H0) | Only test separating `chist`/`continuation` without bloating `pawnHist` > 6 MB |
+| `search/pv-alpha-raise-reduce` | Search Round 50 | Rejected | N/A |
+| `search/noisy-lmr-cutnode` | Search Round 52 | Rejected | N/A |
+| `wdl_lambda = 1.0` / `0.5` at `CP_SCALE=400` | NNUE Round 2 Phase 4 | `0.0` / `-21.0` Elo | Re-test `λ` only **after** fixing `CP_SCALE` to ~155 |
+| `K8` warm-start on 400M / 75% Lichess | NNUE Round 2 Phase 7 | `-6.75 ± 5.66` Elo | Re-test only from scratch on 300M+ pure/balanced self-play |
+| `Gen-4` / `Gen-5` 400M warm-start on 75% Lichess | NNUE Round 2 Phases 8–9 | `+0.1` / `-2.2` Elo | Superseded by Phase 3 pipeline overhaul |
+
+---
+
+## 3. Phased GOOB 4 Roadmap
+
+### Phase 0: Baseline Freeze & Pre-Flight Checks
+1. Freeze the GOOB 3 baseline binary (`make -C src native` -> `tools/sprt/bin/GOOB-3-base`), record its `bench 12` node count, and verify `tools/sprt/run_sprt.sh` uses `tools/book_test.epd` (or non-datagen openings) for NNUE tests.
+2. Run a memory test (`memtest86+` or equivalent) on the Linux training PC to rule out further RAM bit-flips before running multi-hour GPU training or SPRTs.
+
+---
+
+### Phase 1: Quick Wins in Search, Tuning & Time Management
+*Goal: Claim immediate +15 to +35 Elo on top of GOOB 3's mature search before touching NNUE.*
+
+1. **Fractional Fixed-Point LMR (`src/search.c`, `src/tune.h`):**
+   * Replace the coarse `±1024` integer steps in [`src/search.c`](../src/search.c#L815-L846) (`!improving`, `!pvNode`, `inCheck && kingMove`, `isSpecial`, `cutNode`, `ttCapture`, plus noisy LMR terms) with tunable `1024`-scaled `TP(...)` parameters in [`src/tune.h`](../src/tune.h).
+   * Add a smooth `(eval - beta)` or `statScore` reduction adjustment where beneficial, and tune the LMR subset via `tools/spsa/spsa.py`.
+2. **Expose Hardcoded Search Tables in `src/tune.h`:**
+   * Replace static `LateMovePruningCounts[2][9]` ([`src/search.h`](../src/search.h#L20-L23)) with a tunable quadratic formula `a + b * depth * depth` (for non-improving and improving).
+   * Expose correction history update weights (`CORR_UP_PAWN_W`, `CORR_UP_MINOR_W`, `CORR_UP_NONPAWN_W` in [`src/correction.c`](../src/correction.c#L27-L29)) and move-ordering weights (`MVVAugment`, quiet history multipliers, continuation slot weights).
+3. **Time Management Overhaul & Tuning (`src/uci.c`, `src/search.c`, `src/tune.h`):**
+   * Move key hardcoded TM constants from [`src/uci.c`](../src/uci.c#L505-L537) and [`src/search.c`](../src/search.c#L1461-L1493) (`fallingEval`, `timeReduction`, `bestMoveInstability`, `nodesEffort` threshold/ratio, `optScale`/`maxScale`) into `tune.h` (or a dedicated TM SPSA pass).
+   * Tune specifically on `5+0.05` and verify with **both** STC (`5+0.05`) and LTC (`30+0.3`) SPRTs, since TM gains often look different at longer time controls.
+4. **Targeted New Search Features (One PR Each):**
+   * **Endgame / Material Eval Scaling:** Scale static NNUE eval down in drawish/low-material structures (e.g. opposite-colored bishops, low pawn count, or general phase scaling `(eval * (base + material)) / denom`, referencing `Stockfish-sf_19` / `berserk-14`). Validate at LTC (`30+0.3`) as well as STC.
+   * **Major-Piece Correction History:** Add a `majorCorrHist` table (rooks + queens + kings) alongside `pawnCorrHist`, `minorCorrHist`, `nonPawnCorrHist`, and `contCorrHist` in [`src/correction.c`](../src/correction.c).
+   * **Depth-Scaled Combined Quiet-History Pruning:** Test replacing/augmenting fixed `CounterMovePruningDepth` / `FollowUpMovePruningDepth` with `hist < -margin * depth` (or `lmrDepth`).
+   * **Revisit Inconclusive Round 37/43/44/46 Candidates:** After `full3` retuning, re-evaluate `search/good-noisy-hist-see` (`+1.69 ± 1.86` Elo, `96.19%` LOS at 40k cap) and `opt/partial-sort-quiets` if relevant.
+5. **Full Post-Round-54 SPSA Retune (`full3`):**
+   * Run a long SPSA tune (15k–25k iterations) covering all search + LMR + TM parameters (since `full1` was in Round 24 and `full2` in Round 28 never merged).
+   * Confirm via STC and LTC SPRT against `GOOB-3-base`.
+
+---
+
+### Phase 2: Multi-Thread (Lazy SMP) Overhaul
+*Goal: Unlock +20 to +40+ Elo multi-core scaling (`Threads=4..16`) for CCRL/real-world play.*
+
+1. **Make History & Correction Tables Thread-Local (`src/board.h`, `src/search.c`):**
+   * Move `S_SHARED_TABLES` (`continuation`, `chist`, `histtable`, `cmtable`, `pawnCorrHist`, `nonPawnCorrHist`, `minorCorrHist`, `pawnHist`, `contCorrHist`) out of shared global memory into per-thread storage (`S_SEARCH_THREAD` or per-thread aligned allocations).
+   * Remove cross-core cache-line ping-ponging and non-atomic `int16_t` write races on every beta cutoff.
+   * Update `setupWorkerData()` and `ucinewgame` clear logic so thread 0's tables aren't blindly clobbered or shared across workers.
+2. **Thread Diversification in `IterativeDeepening()` (`src/search.c`):**
+   * Currently workers only differ by `delta = ScoreWindow + (threadNum % 8)`.
+   * Study `Stockfish-sf_19` and `berserk-14` worker diversification (e.g., odd/even thread depth skips when multiple threads are already on the same depth, or slight per-thread aspiration/LMR offset).
+3. **Multi-Thread Verification:**
+   * Measure `1T / 2T / 4T / 8T` NPS scaling before and after.
+   * Run a dedicated **multi-thread SPRT (`Threads=4`, `10+0.1` or `15+0.15`, `Hash=64`)** vs baseline, plus a `1T` non-regression check.
+
+---
+
+### Phase 3: Unlocking From-Scratch NNUE Training & Data Pipeline Overhaul
+*Goal: Break the -44.5 Elo from-scratch deficit and surpass GOOB 3's Gen-3 net cleanly from zero, removing the warm-start dependency.*
+
+1. **Fix Target Calibration & Loss Function:**
+   * **WDL Scale (`CP_SCALE`):** Audit and align the training sigmoid scale with GOOB's actual game outcomes (`K ≈ 155` instead of `400.0` in [`nnue_dataset.py`](../tools/nnue_project/scripts/nnue_dataset.py#L171)), while keeping engine `NNUE_SCALE` decoupled or rescaled cleanly at export so search pruning margins stay calibrated (verify via `eval` and `SPSA`).
+   * **Power-Law Loss:** Replace `nn.MSELoss()` (`p = 2.0`) with power-law loss (`|pred - target|^2.5` or `2.6`).
+   * **LR Schedule:** Use warmup + multi-billion-sample superbatch cosine schedule instead of 400M-sample low-LR fine-tuning.
+2. **Upgrade Training Backend to High-Throughput CUDA:**
+   * Replace or supplement [`train.py`](../tools/nnue_project/scripts/train.py) (~270k pos/s on GTX 1660 SUPER) with a specialized CUDA sparse-NNUE trainer (such as **`bullet`**, whose `1.98` clipping and SCReLU quantization conventions GOOB already matches, or a custom CUDA kernel).
+   * Target **2M–5M+ pos/s**, cutting a 5B–10B-sample from-scratch run from ~10 hours to **~20–45 minutes**.
+3. **Taper Off Lichess Using Existing 200M Self-Play Pool:**
+   * Using the existing read-only `Gen-2..5` datasets (~200M self-play positions) mixed into a **new** directory (never modifying existing files), run controlled from-scratch comparisons at **50% -> 75% -> 100% self-play** vs GOOB 3's Gen-3 net.
+   * Re-test `--wdl-lambda` (`0.5 / 0.75 / 1.0`) once `CP_SCALE` is calibrated to ~155.
+   * **Exit Gate for Phase 3.3:** A from-scratch `(768x4 -> 1024)x2 -> 1x8` net that **equals or beats GOOB 3's Gen-3 net** in STC and LTC SPRT.
+4. **Datagen v3 (Balanced, Decorrelated Self-Play Pool):**
+   * Once Phase 3.3 proves from-scratch training works, upgrade [`tools/datagen.c`](../tools/datagen.c) to generate a new 300M–600M+ self-play pool (`data_gen6+/`):
+     * **Balanced openings:** Replace the +97 cp White-biased UHO book for datagen with balanced openings (e.g. `startpos` + 8–9 random legal plies, a balanced opening suite, or DFRC) + tighter `--max-open-eval 250–300`.
+     * **Soft-node limit:** Stop only at iteration boundaries (or soft/hard node pair) to avoid wasting nodes on aborted iterations.
+     * **Decorrelation / subsampling:** Randomly skip a fraction of quiet plies (or filter extreme eval-jump positions) so adjacent positions from the same game are less correlated.
+
+---
+
+### Phase 4: NNUE Architecture Upgrade for GOOB 4
+*Goal: +40 to +120+ Elo from stronger evaluation representation, trained from scratch using the Phase 3 pipeline.*
+
+Every candidate below must pass:
+* Export + [`check_net.py`](../tools/nnue_project/scripts/check_net.py) bit-exact float-vs-quantized validation
+* `test_incremental` across all piece/king-bucket boundaries
+* Paired 1-thread NPS measurement vs GOOB 3
+* **Both STC (`5+0.05`) and LTC (`30+0.3`) SPRT** (architecture changes often cost 5–15% NPS at STC while gaining heavily at LTC)
+
+1. **Step 4A — Pairwise Multiplication + Wider L1 (`1024 -> 1536`):**
+   * Lowest-risk architectural jump in [`src/nnue_loader.h`](../src/nnue_loader.h): split accumulator into pairs and multiply (`Pairwise SCReLU` or `Pairwise CReLU`), giving quadratic cross-feature interactions with minimal inference latency overhead.
+   * Bump `GOOBNNUE` architecture trailer to **v3** (recording activation type / hidden layers) and implement AVX-512, AVX2, ARM64 NEON, and scalar kernels.
+2. **Step 4B — Deep Hidden Layers (`(768xK -> 1024/1536)x2 -> 16 -> 32 -> 1` x 8 Buckets + PSQT):**
+   * Reference [`berserk-14/src/nn/evaluate.c`](../berserk-14/src/nn/evaluate.c) (`SPARSE_CHUNK_SIZE = 4` sparse int8 L1→L2 matmul) and [`Stockfish-sf_19/src/nnue/`](../Stockfish-sf_19/src/nnue/).
+   * Adds true nonlinear cross-perspective reasoning (king safety vs attackers, passed pawn races, opposite-colored bishop fortresses) plus a fast PSQT linear bypass.
+3. **Step 4C — Revisit 8–16 Factorized King Buckets:**
+   * Re-test 8 or 16 king buckets **from scratch** on the 300M–600M+ balanced self-play pool (fixing the 400M / 75% Lichess failure from Round 2 Phase 7).
+4. **Step 4D (Optional Stretch) — Dual-Net (Small + Big NNUE):**
+   * If a deeper/wider big net cuts NPS by >15%, pair it with a tiny fast net (e.g. `L1 = 128` or `256`) used when `|staticEval - beta|` / `|staticEval - alpha|` exceeds a lazy-eval threshold, running the big net only near the search window (reference `Stockfish-sf_19`).
+
+---
+
+### Phase 5: Post-Net Integration, Profiling & GOOB 4 Release
+1. **Full SPSA Retune (`full4`):** Re-tune all `src/tune.h` parameters (pruning, LMR, history, correction weights, TM) on the final GOOB 4 NNUE, then verify via STC and LTC SPRT.
+2. **NPS Profiling & Micro-Optimizations:**
+   * Profile `bench 12` (macOS Instruments / Linux `perf`) on `make pgo` builds.
+   * Check hot paths: ARM64 NEON accumulator updates / fused kernels in [`src/nnue_loader.h`](../src/nnue_loader.h), `computeMovePickerThreats()` in [`src/movepicker.c`](../src/movepicker.c), `StaticExchangeEvaluation()` in [`src/search.c`](../src/search.c), and `legal()` in [`src/makemove.h`](../src/makemove.h).
+3. **Cross-Platform Release Verification (matching [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md)):**
+   * Build and verify Linux x86-64 static universal, Windows x86-64 static universal, and macOS universal (`arm64` + `x86_64`).
+   * Verify `test` (TT unit tests), `perft 4`, `eval` symmetry, `test_incremental`, `bench 12` cross-OS bit-identical determinism, and `qemu-x86_64` CPUID tiers.
+   * Run final strength matches: **GOOB 4 vs GOOB 3** (`>= 500` games at STC `6+0.06`, `>= 500` games at LTC `30+0.3`, and `Threads=4` match).
+   * Update `README.md`, `src/README.md`, `tools/README.md`, `tools/nnue_project/README.md`, and create `documentations/GOOB_4_RELEASE_VERIFICATION.md`.
+
+---
+
+## 4. Recommended Execution Order & Expected Impact
+
+| Phase | Focus Area | Relative Effort | Expected Elo Gain | Primary Verification Gate |
+| :--- | :--- | :--- | :--- | :--- |
+| **Phase 1** | Fractional LMR, hardcoded tables -> `tune.h`, TM tuning, eval scaling, `full3` SPSA | Low–Medium | **+15 to +35 Elo** | STC (`5+0.05`) + LTC (`30+0.3`) SPRT |
+| **Phase 2** | Thread-local `S_SHARED_TABLES` + Lazy SMP diversification | Low–Medium | **+20 to +40+ Elo** *(4T–16T)* | `Threads=4` SPRT + `1T` non-reg + NPS scaling |
+| **Phase 3** | `CP_SCALE ≈ 155`, power-2.6 loss, CUDA trainer (`bullet`), Lichess taper, Datagen v3 | Medium–High | **Unlocks from-scratch** (`+45` over R2 scratch) | From-scratch net `>=` Gen-3 at STC + LTC |
+| **Phase 4** | Pairwise SCReLU / L2-L3 head (`->16->32->1`) / 8–16 king buckets / Dual-net | High | **+40 to +120+ Elo** | `check_net.py`, `test_incremental`, paired NPS, STC + LTC SPRT |
+| **Phase 5** | Post-net SPSA (`full4`), PGO/hot-path profiling, cross-platform release | Medium | **+10 to +25 Elo** | Cross-OS determinism + `GOOB 4 vs GOOB 3` (>= 500g STC/LTC/4T) |
+
+---
+
+## 5. Release & Experiment Checklist
+
+- [ ] **NNUE Protection:** No existing files in `data/`, `data_gen*/`, `checkpoints/`, or `src/weights/quantised*.bin` modified or deleted.
+- [ ] **Correctness:** `perfttest`, `test` (TT), `eval` symmetry, `test_incremental`, and `tools/sprt/bench.py <bin> 12` pass after every code/net change.
+- [ ] **SPRT Discipline:** Every merged `src/` or `quantised.bin` change has a completed `tools/sprt/run_sprt.sh` log recording Games, W/L/D, Score, Elo ± error, LLR, TC, Threads, and Hash.
+- [ ] **README Sync:** `src/README.md`, `tools/README.md`, and `tools/nnue_project/README.md` accurately match the final GOOB 4 implementation.
+- [ ] **Release Verification:** `documentations/GOOB_4_RELEASE_VERIFICATION.md` records checksums, cross-platform `bench 12` determinism, and `GOOB 4 vs GOOB 3` match results.
