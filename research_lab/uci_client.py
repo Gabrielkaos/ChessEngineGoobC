@@ -31,7 +31,6 @@ def discover_engines() -> List[EngineInfo]:
         ("goob-native", "GOOB 3 (Native)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-3-native"), "release"),
         ("goob-trace", "GOOB 3 (Trace Diagnostics)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-3-native-trace"), "trace"),
         ("goob-tune", "GOOB 3 (SPSA Tune Build)", os.path.join(ROOT_DIR, "src", "bin", "linux", "GOOB-3-native-tune"), "tune"),
-        ("goob-2.1-linux", "GOOB 2.1 Linux x64 (Reference Baseline)", os.path.join(ROOT_DIR, "bin", "GOOB-2.1-linux-x64"), "legacy"),
         # Local reference engines
         ("stockfish-19", "Stockfish 19", os.path.join(ROOT_DIR, "Stockfish-sf_19", "stockfish-linux-x86-64-universal"), "reference"),
         ("ethereal-14", "Ethereal 14.00", os.path.join(ROOT_DIR, "Ethereal-14.00", "src", "Ethereal"), "reference"),

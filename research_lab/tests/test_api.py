@@ -133,15 +133,19 @@ def test_api_position_trace():
     assert "trace_enabled" in data
 
 
-def test_api_engine_import():
+def test_api_engine_import(tmp_path):
     # Valid import of local binary
+    mock_bin = tmp_path / "mock-goob"
+    mock_bin.write_text('#!/bin/sh\necho "id name Mock Goob"\necho "uciok"\n')
+    mock_bin.chmod(0o755)
+
     response = client.post("/api/engines/import", json={
-        "path": "bin/GOOB-2.1-linux-x64",
-        "name": "Custom Goob 2.1"
+        "path": str(mock_bin),
+        "name": "Custom Goob"
     })
     assert response.status_code == 200
     data = response.json()
-    assert data["name"] == "Custom Goob 2.1"
+    assert data["name"] == "Custom Goob"
     assert data["build_type"] == "custom"
 
     # Non-existent binary
