@@ -1113,7 +1113,52 @@ Tested against `main` at `c38f20f` (engine-identical to `25cd6cd`, baseline bina
 
 ---
 
-## 57. Summary of All Merged Features on `main`
+## 57. Round 55: Per-Thread History & Correction Tables (`smp/per-thread-tables`) (December 2, 2026)
+
+Tested against `GOOB 3` (`15e1eff`, baseline binary `tools/sprt/bin/GOOB-3-base`, `bench.py 12` `680,105` nodes; `1T` startpos `1500 ms` `3.47M` nodes; `4T` `Hash=64` startpos `1500 ms` `12.11M` nodes / `~9.52M` nps):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`smp/per-thread-tables`** | **REVERTED** | 600 (614 finished) | 120 - 149 - 331 | 47.58% | **-16.81 ± 14.23** | -1.04 | **Rejected for now (Stopped Early — No SPRT Verdict Reached)** |
+
+* **Changes (`src/board.h`, `src/board.c`, `src/correction.h`, `src/correction.c`, `src/search.h`, `src/search.c`):** Gave each helper worker `1..N-1` in `POOL_WORKER` its own 64-byte aligned `S_SHARED_TABLES *tables` instance (worker `0` kept `pos->shared`), with `clearHistoryTables()` / `clearCorrectionTables()` and `ResetThreadPoolTables()` / `ClearThreadPoolCorrections()` keeping all workers synchronized on `ucinewgame` and `Clear Hash`.
+* **Correctness & 1T Parity:** Clean `-O3` native build (`GOOB-4-BETA-perthread`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, `eval` symmetry `22 / 22 / 22`, and `bench.py 12` bit-identical at `680,105` nodes (`1T`). At `4T` (`Hash=64`, `startpos`, `go movetime 1500`), reached depth 23 (`14,335,209` nodes in `1501 ms`, `~9.55M` nps).
+* **Match:** `THREADS=4 HASH=64 MODE=gainer tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-BETA-perthread tools/sprt/bin/GOOB-3-base g4-perthread-4t 10+0.1 2`, gainer SPRT `[0.00, 3.00]` logistic, `fastchess` pentanomial, `10+0.1`, `4` threads, `64 MB` hash, `2` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`. Last checkpoint at 600 games (614 finished at cancellation): `nElo -32.91 ± 27.80`, `LOS 1.02%`, `DrawRatio 49.00%`, `PairsRatio 0.70`, Pentanomial (0-2) `[2, 88, 147, 63, 0]`, `WL/DD Ratio 0.63`, `LLR -1.04 (-35.3%)`. Log: `tools/sprt/logs/g4-perthread-4t.log`; resumable state kept in `tools/sprt/logs/g4-perthread-4t.state.json`.
+* **Analysis & Verdict:** **Stopped early before crossing `-2.94` — no formal SPRT verdict was reached yet, but rejected for now and reverted.** Separating the entire ~8.1 MB `S_SHARED_TABLES` (including 6 MB `pawnHist` and all 4 correction history tables) increased the 4T working set 4x (`32.4 MB` vs `8.1 MB`) and slowed table warmup 4x per thread at `10+0.1`, while yielding virtually no NPS improvement on M5 unified memory. A future revisit should test isolating only the small hot move-ordering tables (`histtable`, `chist`, `cmtable`) while keeping `pawnHist` and correction history shared.
+
+---
+
+## 58. Round 56: Material / Phase Eval Scaling (`search/material-eval-scaling`) (December 2–12, 2026)
+
+Tested against `GOOB 3` (`15e1eff`, baseline binary `tools/sprt/bin/GOOB-3-base`, `bench.py 12` `680,105` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`search/material-eval-scaling`** | **REVERTED** | 11842 (11878 saved) | 2777 - 2683 - 6382 | 50.40% | **+2.76 ± 3.34** | +1.30 | **Not Accepted / Reverted (Stopped Early — No SPRT Verdict Reached)** |
+
+* **Changes (`src/search.c`):** Added `evaluatePosition(pos)` scaling `nnue_eval(pos)` by `(210 + material) / 256` (where `material = P + 3*(N+B) + 5*R + 9*Q`), clamped within `±(TB_WIN_VALUE - MAXDEPTH - 1)`, and replaced the 4 search `nnue_eval(pos)` call sites in `Quiescence()` and `AlphaBeta()`. Pure `nnue_eval()` remained unchanged for `eval` / `check_net.py`.
+* **Correctness & Bench:** Clean `-O3` native build (`tools/sprt/bin/GOOB-4-BETA-matscale`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, `eval` symmetry `22 / 22 / 22`, and `bench.py 12 = 998,247` nodes (`381 ms`, `2,620,070` nps).
+* **Match:** `THREADS=1 HASH=32 MODE=gainer tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-BETA-matscale tools/sprt/bin/GOOB-3-base g4-matscale-stc 5+0.05 8`, gainer SPRT `[0.00, 3.00]` logistic, `fastchess` pentanomial, `5+0.05`, `1` thread, `32 MB` hash, `8` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`. Last checkpoint at 11,842 logged games (`11,878` saved in `state.json`: `2785 - 2690 - 6403`): `nElo +5.16 ± 6.26`, `LOS 94.70%`, `DrawRatio 48.32%`, `PairsRatio 1.06`, Pentanomial (0-2) `[53, 1431, 2861, 1521, 55]`, `WL/DD Ratio 0.67`, `LLR +1.30 (+44.0%)`. Log: `tools/sprt/logs/g4-matscale-stc.log`; resumable state kept in `tools/sprt/logs/g4-matscale-stc.state.json`.
+* **Analysis & Verdict:** **Stopped early by user before crossing `+2.94` — no formal SPRT verdict was reached, not accepted and reverted.** Although mildly positive (`+2.76 ± 3.34` Elo, `94.70%` LOS, `LLR +1.30`), the effect was small and slow to resolve because GOOB's NNUE already uses 8 material output buckets and was trained heavily on Stockfish evaluations that already incorporate material-phase scaling.
+
+---
+
+## 59. Round 57: Major-Piece Correction History (`search/major-corr-hist`) (December 12, 2026)
+
+Tested against `GOOB 3` (`15e1eff`, baseline binary `tools/sprt/bin/GOOB-3-base`, `bench.py 12` `680,105` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`search/major-corr-hist`** | **REVERTED** | 10838 | 2624 - 2583 - 5631 | 50.19% | **+1.31 ± 3.63** | -1.72 | **Not Accepted / Reverted (Stopped Early — No SPRT Verdict Reached)** |
+
+* **Changes (`src/correction_types.h`, `src/board.h`, `src/board.c`, `src/hashkeys.h`, `src/hashkeys.c`, `src/makemove.c`, `src/tune.h`, `src/correction.c`):** Added incremental 64-bit `majorHash` (`p_rook`, `p_queen`, and `p_king` for both colors) to the `StateInfo` persistent copied prefix (`46 -> 54` bytes, preserved across null moves), `MajorCorrectionTable majorCorrHist` (`[2][CORR_HIST_SIZE]`), `TP(CorrMajorWeight, 85, 32, 192, 8)`, and `CORR_UP_MAJOR_W = 150` blended and updated alongside `pawnCorrHist`, `minorCorrHist`, `nonPawnCorrHist`, and `contCorrHist`.
+* **Correctness & Bench:** Clean `-O3` native, `-tune`, and `datagen` builds (`tools/sprt/bin/GOOB-4-BETA-majorcorr`), `uci` (`GOOB 4-BETA (ARM64)`), `spsa` (`CorrMajorWeight`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, `eval` symmetry `22 / 22 / 22`, temporary `-DDEBUG` build (`bench 6` + Kiwipete `go depth 5`) passed with zero assertion failures, and `bench.py 12 = 772,732` nodes (`317 ms`, `2,437,640` nps).
+* **Match:** `ELO0=0 ELO1=5 THREADS=1 HASH=32 tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-BETA-majorcorr tools/sprt/bin/GOOB-3-base majorcorr_stc3_0_5 3+0.03 9`, faster STC SPRT `[0.00, 5.00]` logistic, `fastchess` pentanomial, `3+0.03`, `1` thread, `32 MB` hash, `9` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`. Last checkpoint at 10,838 logged games: `nElo +2.37 ± 6.54`, `LOS 76.08%`, `DrawRatio 48.87%`, `PairsRatio 1.02`, Pentanomial (0-2) `[92, 1277, 2648, 1302, 100]`, `WL/DD Ratio 0.74`, `LLR -1.72 (-58.5%) (-2.94, 2.94) [0.00, 5.00]`. Log: `tools/sprt/logs/majorcorr_stc3_0_5.log`; resumable state kept in `tools/sprt/logs/majorcorr_stc3_0_5.state.json`.
+* **Analysis & Verdict:** **Stopped early by user after 10k+ games with no progress — not accepted and reverted.** With `LLR = -1.72` trending toward H0 on `[0.00, 5.00]` and only `+1.31 ± 3.63` Elo over 10,838 games, any small evaluation signal from major-piece hash correction appears largely subsumed by `nonPawnCorrHist[WHITE/BLACK]` + `pkHash` while adding `StateInfo` bytes and incremental hashing work.
+
+---
+
+## 60. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1156,7 +1201,7 @@ Tested against `main` at `c38f20f` (engine-identical to `25cd6cd`, baseline bina
 
 ---
 
-## 58. Closing Instructions for GitHub PRs
+## 61. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`

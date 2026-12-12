@@ -4,16 +4,16 @@
 """SPSA tuner for GOOB's search constants (src/tune.h).
 
 Each iteration perturbs every parameter by +-c_k in a random direction, plays a
-few game pairs of theta+ against theta- with cutechess-cli, and moves theta
-along the direction that scored better. Several iterations run in parallel
-(one cutechess-cli process per worker), each starting from the latest theta,
+few game pairs of theta+ against theta- with fastchess or cutechess-cli, and
+moves theta along the direction that scored better. Several iterations run in
+parallel (one runner process per worker), each starting from the latest theta,
 the same asynchronous scheme as OpenBench's SPSA.
 
   python3 tools/spsa/spsa.py run   <name> [options]   start or resume a run
   python3 tools/spsa/spsa.py show  <name>             current values vs defaults
   python3 tools/spsa/spsa.py apply <name>             write the values into src/tune.h
 
-The engine must be a `make tune` build (src/bin/linux/GOOB-3-native-tune).
+The engine must be a `make tune` build (e.g. src/bin/mac/GOOB-4-BETA-native-tune).
 Run state lives in tools/spsa/runs/<name>/ (state.json, history.csv, engine copy).
 See tools/spsa/README.md.
 """
@@ -33,10 +33,16 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 RUNS = os.path.join(ROOT, "tools", "spsa", "runs")
-DEFAULT_ENGINE = os.path.join(ROOT, "src", "bin", "linux", "GOOB-3-native-tune")
+if sys.platform == "darwin":
+    DEFAULT_ENGINE = os.path.join(ROOT, "src", "bin", "mac", "GOOB-4-BETA-native-tune")
+elif sys.platform == "win32":
+    DEFAULT_ENGINE = os.path.join(ROOT, "src", "bin", "windows", "GOOB-4-BETA-native-tune.exe")
+else:
+    DEFAULT_ENGINE = os.path.join(ROOT, "src", "bin", "linux", "GOOB-4-BETA-native-tune")
 DEFAULT_BOOK = os.path.join(ROOT, "tools", "book.epd")
 TUNE_H = os.path.join(ROOT, "src", "tune.h")
 SCORE_RE = re.compile(r"Score of plus vs minus: (\d+) - (\d+) - (\d+)")
+FASTCHESS_SCORE_RE = re.compile(r"Games:\s*\d+,\s*Wins:\s*(\d+),\s*Losses:\s*(\d+),\s*Draws:\s*(\d+)")
 
 
 # --------------------------------------------------------------------------
@@ -126,17 +132,57 @@ class FatalError(Exception):
     pass
 
 
-def play(args, cfg, engine, plus, minus, procs, lock):
+def find_exe(path):
+    if not path:
+        return None
+    resolved = shutil.which(path)
+    if resolved:
+        return resolved
+    return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
+
+
+def resolve_runner(args):
+    fc = find_exe(args.fastchess)
+    cc = find_exe(args.cutechess)
+    if args.runner == "fastchess":
+        if not fc:
+            sys.exit(f"fastchess not found: {args.fastchess}")
+        return "fastchess", fc
+    if args.runner == "cutechess":
+        if not cc:
+            sys.exit(f"cutechess-cli not found: {args.cutechess}")
+        return "cutechess", cc
+    if fc:
+        return "fastchess", fc
+    if cc:
+        return "cutechess", cc
+    sys.exit("neither fastchess nor cutechess-cli was found (set --fastchess or --cutechess)")
+
+
+def play(runner_kind, runner_bin, cfg, engine, plus, minus, procs, lock):
     """Play cfg['pairs'] game pairs of plus vs minus; return (W, L, D) for plus, or None."""
-    cmd = [args.cutechess,
-           "-engine", f"cmd={engine}", "name=plus", *[f"option.{k}={v}" for k, v in plus.items()],
-           "-engine", f"cmd={engine}", "name=minus", *[f"option.{k}={v}" for k, v in minus.items()],
-           "-each", "proto=uci", f"tc={cfg['tc']}", f"option.Hash={cfg['hash']}", "option.Threads=1",
-           "-openings", f"file={cfg['book']}", "format=epd", "order=random", "-repeat",
-           "-rounds", str(cfg["pairs"]), "-games", "2", "-concurrency", "1",
-           "-srand", str(random.getrandbits(31)),
-           "-draw", "movenumber=40", "movecount=8", "score=10",
-           "-resign", "movecount=3", "score=400", "-recover"]
+    if runner_kind == "fastchess":
+        cmd = [runner_bin,
+               "-engine", f"cmd={engine}", "name=plus", *[f"option.{k}={v}" for k, v in plus.items()],
+               "-engine", f"cmd={engine}", "name=minus", *[f"option.{k}={v}" for k, v in minus.items()],
+               "-each", "proto=uci", f"tc={cfg['tc']}", f"option.Hash={cfg['hash']}", "option.Threads=1",
+               "-openings", f"file={cfg['book']}", "format=epd", "order=random", "-repeat",
+               "-rounds", str(cfg["pairs"]), "-concurrency", "1",
+               "-srand", str(random.getrandbits(31)),
+               "-draw", "movenumber=40", "movecount=8", "score=10",
+               "-resign", "movecount=3", "score=400", "-recover"]
+        score_re = FASTCHESS_SCORE_RE
+    else:
+        cmd = [runner_bin,
+               "-engine", f"cmd={engine}", "name=plus", *[f"option.{k}={v}" for k, v in plus.items()],
+               "-engine", f"cmd={engine}", "name=minus", *[f"option.{k}={v}" for k, v in minus.items()],
+               "-each", "proto=uci", f"tc={cfg['tc']}", f"option.Hash={cfg['hash']}", "option.Threads=1",
+               "-openings", f"file={cfg['book']}", "format=epd", "order=random", "-repeat",
+               "-rounds", str(cfg["pairs"]), "-games", "2", "-concurrency", "1",
+               "-srand", str(random.getrandbits(31)),
+               "-draw", "movenumber=40", "movecount=8", "score=10",
+               "-resign", "movecount=3", "score=400", "-recover"]
+        score_re = SCORE_RE
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, text=True, start_new_session=True)
     with lock:
@@ -144,16 +190,16 @@ def play(args, cfg, engine, plus, minus, procs, lock):
     out, _ = proc.communicate()
     with lock:
         procs.discard(proc)
-    if "doesn't have option" in out or "Unknown option" in out:
+    if "doesn't have option" in out or "Unknown option" in out or "No such option" in out:
         raise FatalError(out + "\nengine rejected a tuning option; is it a `make tune` build?")
-    scores = SCORE_RE.findall(out)
+    scores = score_re.findall(out)
     if proc.returncode != 0 or not scores:
         return None
     w, l, d = map(int, scores[-1])
     return (w, l, d) if w + l + d == 2 * cfg["pairs"] else None
 
 
-def worker(args, name, state, engine, lock, stop, procs, history, t0):
+def worker(runner_kind, runner_bin, name, state, engine, lock, stop, procs, history, t0):
     cfg = state["config"]
     while not stop.is_set():
         with lock:
@@ -170,7 +216,7 @@ def worker(args, name, state, engine, lock, stop, procs, history, t0):
                 step.append(a_k / c_k * d)
 
         try:
-            res = play(args, cfg, engine, plus, minus, procs, lock)
+            res = play(runner_kind, runner_bin, cfg, engine, plus, minus, procs, lock)
         except FatalError as e:
             print(e, file=sys.stderr, flush=True)
             state["_fatal"] = True
@@ -179,7 +225,7 @@ def worker(args, name, state, engine, lock, stop, procs, history, t0):
         if stop.is_set():
             return
         if res is None:
-            print(f"iteration {k}: cutechess failed, result discarded", flush=True)
+            print(f"iteration {k}: {runner_kind} failed, result discarded", flush=True)
             continue
 
         w, l, d = res
@@ -241,7 +287,7 @@ def cmd_run(args):
               f"x {2 * args.pairs} games, tc {args.tc}")
     else:
         print(f"resuming '{args.name}' at iteration {state['iter']}/{state['config']['iterations']} "
-              f"(run options other than --workers/--cutechess come from the saved state)")
+              f"(run options other than --workers/--runner/--fastchess/--cutechess come from the saved state)")
         # a params mismatch means the frozen engine is from another tune.h
         known = {p["name"] for p in read_engine_params(engine_copy)}
         missing = [p["name"] for p in state["params"] if p["name"] not in known]
@@ -252,8 +298,7 @@ def cmd_run(args):
         print("run already finished; see `show` / `apply`")
         return
 
-    if not shutil.which(args.cutechess) and not os.path.exists(args.cutechess):
-        sys.exit(f"cutechess-cli not found: {args.cutechess}")
+    runner_kind, runner_bin = resolve_runner(args)
 
     state["_next"] = state["iter"]
     state["_seconds0"] = state["seconds"]
@@ -262,9 +307,9 @@ def cmd_run(args):
     lock, stop, procs = threading.Lock(), threading.Event(), set()
     t0 = time.time()
     threads = [threading.Thread(target=worker, daemon=True,
-                                args=(args, args.name, state, engine_copy, lock, stop, procs, history, t0))
+                                args=(runner_kind, runner_bin, args.name, state, engine_copy, lock, stop, procs, history, t0))
                for _ in range(args.workers)]
-    print(f"{args.workers} workers, Ctrl-C to pause (the run resumes with the same command)\n", flush=True)
+    print(f"{args.workers} workers ({runner_kind}), Ctrl-C to pause (the run resumes with the same command)\n", flush=True)
     for t in threads:
         t.start()
     try:
@@ -354,6 +399,9 @@ def main():
     r.add_argument("--alpha", type=float, default=0.602, help="a_k decay exponent (default: %(default)s)")
     r.add_argument("--gamma", type=float, default=0.101, help="c_k decay exponent (default: %(default)s)")
     r.add_argument("--a-ratio", type=float, default=0.1, help="A as a fraction of --iterations (default: %(default)s)")
+    r.add_argument("--runner", choices=["auto", "fastchess", "cutechess"], default="auto",
+                   help="match runner to use (default: auto, prefers fastchess)")
+    r.add_argument("--fastchess", default=shutil.which("fastchess") or os.path.expanduser("~/.local/bin/fastchess"))
     r.add_argument("--cutechess", default=shutil.which("cutechess-cli") or os.path.expanduser("~/.local/bin/cutechess-cli"))
     r.set_defaults(func=cmd_run)
 

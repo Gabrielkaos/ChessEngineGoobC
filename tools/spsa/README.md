@@ -5,7 +5,7 @@ margins, depth limits, NMP/LMR formula terms, ...) by self-play, using SPSA
 (simultaneous perturbation stochastic approximation), the method OpenBench uses
 for search parameters.
 
-* [`spsa.py`](spsa.py): the tuner (Python 3, standard library only, drives `cutechess-cli`).
+* [`spsa.py`](spsa.py): the tuner (Python 3, standard library only, drives `fastchess` or `cutechess-cli`).
 * `runs/<name>/`: one directory per tuning run (git-ignored), see
   [Where the tuned constants are](#where-the-tuned-constants-are).
 
@@ -25,7 +25,7 @@ Contents:
 ## Quick start
 
 ```bash
-# 1. Build the tunable engine (src/bin/linux/GOOB-3-native-tune)
+# 1. Build the tunable engine (src/bin/<os>/GOOB-4-BETA-native-tune)
 make -C src tune
 
 # 2. Start a run named "pruning1" (Ctrl-C pauses it; the same command resumes it)
@@ -145,13 +145,13 @@ change (AGENTS.md).
 
 ```bash
 # 1. BEFORE applying: build the current engine as the baseline
-make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-base
+make -C src native && cp src/bin/<os>/GOOB-4-BETA-native tools/sprt/bin/GOOB-base
 
 # 2. Write the tuned values into src/tune.h
 python3 tools/spsa/spsa.py apply pruning1
 
 # 3. Rebuild the normal engine with them
-make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-tuned
+make -C src native && cp src/bin/<os>/GOOB-4-BETA-native tools/sprt/bin/GOOB-tuned
 
 # 4. Sanity bench, then SPRT tuned vs baseline
 python3 tools/sprt/bench.py tools/sprt/bin/GOOB-tuned 12
@@ -219,10 +219,10 @@ widen it in `tune.h` and tune again (this was done for `NMPBase`,
 
 | Option | Default | Meaning |
 | :--- | :--- | :--- |
-| `--engine` | `src/bin/linux/GOOB-3-native-tune` | `make tune` binary; copied into the run directory on the first start |
+| `--engine` | `src/bin/<os>/GOOB-4-BETA-native-tune` | `make tune` binary; copied into the run directory on the first start |
 | `--iterations` | `5000` | SPSA iterations `N` (fixes the gain schedule) |
 | `--pairs` | `2` | game pairs per iteration (4 games) |
-| `--tc` | `5+0.05` | cutechess time control |
+| `--tc` | `5+0.05` | match runner time control |
 | `--workers` | CPUs - 2 | iterations played in parallel |
 | `--hash` | `16` | hash MB per engine (1 thread each) |
 | `--book` | `tools/book.epd` | EPD openings, random order |
@@ -230,13 +230,11 @@ widen it in `tune.h` and tune again (this was done for `NMPBase`,
 | `--exclude REGEX` | none | skip matching parameters |
 | `--r-end` | `0.002` | final learning rate for every parameter |
 | `--alpha`, `--gamma`, `--a-ratio` | `0.602`, `0.101`, `0.1` | SPSA schedule |
-| `--cutechess` | `cutechess-cli` on `PATH`, else `~/.local/bin/cutechess-cli` | |
+| `--runner` | `auto` | `auto` (prefers `fastchess`), `fastchess`, or `cutechess` |
+| `--fastchess` | `fastchess` on `PATH`, else `~/.local/bin/fastchess` | path to `fastchess` |
+| `--cutechess` | `cutechess-cli` on `PATH`, else `~/.local/bin/cutechess-cli` | path to `cutechess-cli` |
 
-When a run resumes, every setting except `--workers` and `--cutechess` comes
-from `state.json`, and the frozen `runs/<name>/engine` is used. Games in
-progress when you press Ctrl-C are discarded. Adjudication matches
-`tools/sprt/run_sprt.sh` (draw after move 40 at |score| <= 10 for 8 moves,
-resign at 400 cp for 3 moves).
+When a run resumes, every setting except `--workers`, `--runner`, `--fastchess` and `--cutechess` comes from `state.json`, and the frozen `runs/<name>/engine` is used. Games in progress when you press Ctrl-C are discarded. Adjudication matches `tools/sprt/run_sprt.sh` (draw after move 40 at |score| <= 10 for 8 moves, resign at 400 cp for 3 moves).
 
 To start over, delete `tools/spsa/runs/<name>/` or use a new name.
 
@@ -249,7 +247,7 @@ To start over, delete `tools/spsa/runs/<name>/` or use a new name.
 * Normal builds (`make native`, `make universal`, ...) turn each entry into a
   compile-time constant (an `enum`), so release binaries are unaffected.
 * `make tune` (native build with `-DTUNE`, binary
-  `src/bin/linux/GOOB-3-native-tune`) turns them into globals and adds:
+  `src/bin/<os>/GOOB-4-BETA-native-tune`) turns them into globals and adds:
   * one UCI `spin` option per parameter (`setoption name LMRBase value 80`),
     clamped to `[min, max]`. `LMRBase`/`LMRDivisor` rebuild the LMR table;
   * the `spsa` command (after `uci`), which prints the table in OpenBench's

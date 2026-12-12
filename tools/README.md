@@ -167,7 +167,7 @@ The tooling is divided into three primary operational domains:
   ```
 
 ### 8. SPSA Search Tuner ([`tools/spsa/`](file:///home/gabriel/Desktop/ChessEngineGoobC/tools/spsa))
-* **Purpose:** Tunes the search constants of [`src/tune.h`](file:///home/gabriel/Desktop/ChessEngineGoobC/src/tune.h) (pruning margins, depth limits, NMP/LMR formula terms) by self-play SPSA, OpenBench style, with cutechess-cli.
+* **Purpose:** Tunes the search constants of [`src/tune.h`](file:///home/gabriel/Desktop/ChessEngineGoobC/src/tune.h) (pruning margins, depth limits, NMP/LMR formula terms) by self-play SPSA, OpenBench style, with `fastchess` (auto-detected) or `cutechess-cli`.
 * **Key Components:**
   * [`spsa.py`](file:///home/gabriel/Desktop/ChessEngineGoobC/tools/spsa/spsa.py): `run` (start/resume a run with parallel workers), `show` (tuned vs default values), `apply` (write the tuned values into `src/tune.h`). Needs a `make tune` engine build. Run state goes to `tools/spsa/runs/<name>/` (git-ignored).
   * [`README.md`](file:///home/gabriel/Desktop/ChessEngineGoobC/tools/spsa/README.md): step-by-step guide (how SPSA works, where the tuned values are, applying and SPRT-verifying them, choosing parameters, options).
@@ -433,7 +433,7 @@ GOOB previously used Texel tuning for hand-crafted evaluation terms (PSTs, piece
 1. Build the tunable engine and keep a normal baseline binary:
    ```bash
    make -C src tune
-   make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-base
+   make -C src native && cp src/bin/mac/GOOB-4-BETA-native tools/sprt/bin/GOOB-base   # or src/bin/linux/GOOB-4-BETA-native on Linux
    ```
 2. Tune (Ctrl-C pauses, the same command resumes; `--include`/`--exclude` pick parameters):
    ```bash
@@ -442,7 +442,7 @@ GOOB previously used Texel tuning for hand-crafted evaluation terms (PSTs, piece
 3. Write the values into `src/tune.h`, rebuild and SPRT against the baseline:
    ```bash
    python3 tools/spsa/spsa.py apply pruning1
-   make -C src native && cp src/bin/linux/GOOB-3-native tools/sprt/bin/GOOB-tuned
+   make -C src native && cp src/bin/mac/GOOB-4-BETA-native tools/sprt/bin/GOOB-tuned
    tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-tuned tools/sprt/bin/GOOB-base spsa-pruning1 6+0.06 6
    ```
 
