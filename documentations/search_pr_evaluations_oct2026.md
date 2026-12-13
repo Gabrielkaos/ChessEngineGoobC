@@ -1183,7 +1183,22 @@ Tested against `GOOB 4-BETA` pre-change baseline on `main` (`d7207a7`, baseline 
 
 ---
 
-## 61. Summary of All Merged Features on `main`
+## 61. Round 59: Continuous Bidirectional Root `nodesEffort` Scaling (`tm/pr2-continuous-node-effort`) (December 13, 2026)
+
+Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`a17c5a0`, baseline binary `tools/sprt/bin/GOOB-4-base-tm2`, `bench.py 12` `680,105` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`tm/pr2-continuous-node-effort`** | **REVERTED** | 7,134 | 1650 - 1706 - 3778 | 49.61% | **-2.73 ± 4.06** | -2.95 (-100.2%) | **H0 Accepted (Rejected & Reverted)** |
+
+* **Changes (`src/search.c`, `src/README.md`):** Replaced the binary `currentDepth >= 10 && nodesEffort >= 97000 && elapsed > totalTime * 0.6539` cutoff in `IterativeDeepening()` with a continuous bidirectional multiplier `nodeFactor = 2.0 - 1.5 * bestPct` (`[0.50, 2.00]`, neutral `1.0` at `bestPct = 66.7%`) multiplied directly into `totalTime`.
+* **Correctness & Bench:** Clean `-O3` native build (`tools/sprt/bin/GOOB-4-tm2`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, and `bench.py 12 = 680,105` nodes (`251 ms`, `2,709,581` nps — 100% node-identical to baseline).
+* **Match:** `tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-tm2 tools/sprt/bin/GOOB-4-base-tm2 tm2-stc 6+0.06 8`, gainer SPRT `[0.00, 3.00]` logistic, `fastchess` pentanomial, `6+0.06`, `1` thread, `32 MB` hash, `8` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`. Final result at 7,134 games: `nElo -5.41 ± 8.06`, `LOS 9.42%`, `DrawRatio 52.76%`, `PairsRatio 0.95`, `Ptnml(0-2): [26, 840, 1882, 802, 17]`, `WL/DD Ratio 0.76`, `LLR -2.95 (-100.2%)`, `0` timeouts. Log: `tools/sprt/logs/tm2-stc.log`.
+* **Post-Mortem & Action:** **H0 accepted — reverted completely from `src/search.c` and `src/README.md` (`main` remains at `a17c5a0`, `bench.py 12` `680,105` nodes).** Unlike Ethereal/Berserk/c4ke (which rely on `nodeFactor` up to `2.0x–2.4x` as their primary contested-position extension), GOOB's Stockfish-derived TM already extends volatile positions via `fallingEval * reduction * bestMoveInstability`. Multiplying an unclamped `2.0 - 1.5 * bestPct` factor on top double-counts instability and over-spends clock in middlegames.
+
+---
+
+## 62. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1218,7 +1233,7 @@ Tested against `GOOB 4-BETA` pre-change baseline on `main` (`d7207a7`, baseline 
 31. `fix/nmp-cutnode-guards`: Pass `!cutNode` to null-move child, drop `moveStack[ply - 2] != NULLMOVE` block, and scope verification NMP lockout to `nmpSide` (-12.37% depth-15 nodes, +2.50 ± 4.26 Elo, `nonreg` `[-3, 1]` H1 accepted, LLR `+2.96` in 7,490 games, `87.53%` LOS).
 32. `search/good-noisy-chist-see`: Gate `STAGE_GOOD_NOISY` (`NORMAL_PICKER`) SEE threshold on pure capture history `MAX(-160, -chist / 32)` (-22.1% depth-12 nodes, +3.94 ± 3.08 Elo, `gainer` `[0, 3]` H1 accepted, LLR `+2.97` in 13,920 games, `99.40%` LOS).
 33. `fix/tt-fmr-mate-downgrade`: Downgrade unreachable 50-move mate and Syzygy TB scores in `valueFromTT()` to `±(TB_WIN_VALUE - MAXDEPTH - 1)` (+2.48 ± 4.26 Elo, `nonreg` `[-3, 1]` H1 accepted, LLR `+2.95` in 7,282 games, `87.34%` LOS).
-34. `tm/pr1-correctness-overhead` *(Round 58, branch ready to merge)*: 64-bit TM arithmetic, `movestogo == 0` guard on sub-second `centiMTG`, default `Move Overhead = 10` ms, removal of sudden-death `minOpt` floor, and main-thread 512-node `checkUp()` (+29.36 ± 10.27 Elo in `6+0.06` H1 accepted, LLR `+2.95`; +1.92 ± 4.34 Elo in `30+0.3` `LLR +2.37` at 5,438 games, accepted by user; 0 timeouts vs 8 on `BASE` in `3+0`; +8.34 ± 16.22 Elo in `40/10`).
+34. `tm/pr1-correctness-overhead` *(Round 58, merged on `main`, `a17c5a0`)*: 64-bit TM arithmetic, `movestogo == 0` guard on sub-second `centiMTG`, default `Move Overhead = 10` ms, removal of sudden-death `minOpt` floor, and main-thread 512-node `checkUp()` (+29.36 ± 10.27 Elo in `6+0.06` H1 accepted, LLR `+2.95`; +1.92 ± 4.34 Elo in `30+0.3` `LLR +2.37` at 5,438 games, accepted by user; 0 timeouts vs 8 on `BASE` in `3+0`; +8.34 ± 16.22 Elo in `40/10`).
 
 
 **Removed again in Round 17 (ablation):** the gives-check LMR deduction from item 12 and the capture futility pruning from item 4, together with Surprise-SRD, the TT research-margin cutoff and history extensions, which predate this report.
@@ -1227,7 +1242,7 @@ Tested against `GOOB 4-BETA` pre-change baseline on `main` (`d7207a7`, baseline 
 
 ---
 
-## 62. Closing Instructions for GitHub PRs
+## 63. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`

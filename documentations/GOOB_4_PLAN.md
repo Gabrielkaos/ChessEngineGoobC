@@ -8,7 +8,7 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 
 > **Status (update as phases complete):**
 > - **Phase 0 (Baseline freeze & hardware check):** Pending
-> - **Phase 1 (Quick wins in search, LMR, Time Management, and SPSA `full3`):** Round 58 (`tm/pr1-correctness-overhead`) accepted (`+29.36 ± 10.27` Elo `6+0.06` H1; `+1.92 ± 4.34` Elo `30+0.3` `LLR +2.37` at 5,438g; `0` timeouts vs `8` on BASE in `3+0`); Rounds 56 (`material-eval-scaling`) and 57 (`major-corr-hist`) stopped early & reverted; remaining items pending
+> - **Phase 1 (Quick wins in search, LMR, Time Management, and SPSA `full3`):** Round 58 (`tm/pr1-correctness-overhead`) merged (`a17c5a0`, `+29.36 ± 10.27` Elo `6+0.06` H1; `+1.92 ± 4.34` Elo `30+0.3` `LLR +2.37` at 5,438g; `0` timeouts vs `8` on BASE in `3+0`); Round 59 (`tm/pr2-continuous-node-effort`) H0 rejected & reverted (`-2.73 ± 4.06` Elo); Rounds 56 (`material-eval-scaling`) and 57 (`major-corr-hist`) stopped early & reverted; remaining items pending
 > - **Phase 2 (Multi-thread Lazy SMP overhaul — per-thread tables & diversification):** Full per-thread `S_SHARED_TABLES` stopped early at 600g (`4T`, `-16.81 ± 14.23` Elo, `LLR -1.04`, no verdict yet — rejected for now & reverted; Round 55)
 > - **Phase 3 (From-scratch NNUE pipeline, calibration, CUDA trainer, Lichess taper, Datagen v3):** Pending
 > - **Phase 4 (NNUE architecture upgrade — Pairwise / L2-L3 head / 8–16 king buckets / Dual-net):** Pending
@@ -99,6 +99,7 @@ In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experim
 | `smp/per-thread-tables` (full `S_SHARED_TABLES` per worker) | Search Round 55 | `-16.81 ± 14.23` Elo (`4T`, `LLR -1.04`, stopped at 600g — no verdict, rejected for now) | Only test isolating small hot tables (`histtable`/`chist`/`cmtable`) while keeping `pawnHist`/correction tables shared |
 | `search/material-eval-scaling` (`(210 + material) / 256`) | Search Round 56 | `+2.76 ± 3.34` Elo (`1T`, `LLR +1.30`, stopped at 11,842g — no verdict, not accepted) | NNUE already has 8 material buckets + Stockfish-labeled training data; only revisit with drawish endgame-specific scaling (e.g. OCB) if needed |
 | `search/major-corr-hist` (`majorHash` / `majorCorrHist`) | Search Round 57 | `+1.31 ± 3.63` Elo (`1T`, `3+0.03`, `LLR -1.72` on `[0, 5]`, stopped at 10,838g — not accepted & reverted) | Already partially covered by `nonPawnCorrHist[WHITE/BLACK]` + `pkHash`; only revisit with unified tuning if SPSA warrants it |
+| `tm/pr2-continuous-node-effort` (`nodeFactor = 2.0 - 1.5 * bestPct`) | Search Round 59 | `-2.73 ± 4.06` Elo (`1T`, `6+0.06`, `LLR -2.95` H0 accepted in 7,134g — rejected & reverted) | Already extends volatile positions via `fallingEval * reduction * bestMoveInstability`; only revisit as a high-effort-only reduction taper (Stockfish 19 `highBestMoveEffort`) or jointly tuned via SPSA in `tune.h` |
 | `wdl_lambda = 1.0` / `0.5` at `CP_SCALE=400` | NNUE Round 2 Phase 4 | `0.0` / `-21.0` Elo | Re-test `λ` only **after** fixing `CP_SCALE` to ~155 |
 | `K8` warm-start on 400M / 75% Lichess | NNUE Round 2 Phase 7 | `-6.75 ± 5.66` Elo | Re-test only from scratch on 300M+ pure/balanced self-play |
 | `Gen-4` / `Gen-5` 400M warm-start on 75% Lichess | NNUE Round 2 Phases 8–9 | `+0.1` / `-2.2` Elo | Superseded by Phase 3 pipeline overhaul |
