@@ -61,15 +61,16 @@ INLINE void checkUp(S_SEARCHINFO *info){
         if(!hitLimit)return;
         //normally we wait until one depth has finished so a move always exists,
         //but never let that guard keep us running past the hard stop time
-        int grace = DepthOneGraceMs;
+        int64_t grace = DepthOneGraceMs;
         if (info->timeSet) {
-            int max_budget = info->stoptime - info->starttime;
+            int64_t max_budget = (info->stoptime > info->starttime)
+                               ? (int64_t)(info->stoptime - info->starttime) : 0;
             if (grace > max_budget / 2) {
                 grace = max_budget / 2;
             }
         }
         if(!info->depthOneComplete &&
-           !(info->timeSet==TRUE && getTimeMs()>info->stoptime+grace))return;
+           !(info->timeSet==TRUE && getTimeMs()>info->stoptime+(U64)grace))return;
         info->stopped=TRUE;
     }
 
@@ -190,13 +191,13 @@ INLINE int adjustEvalOnStyle(const S_BOARD *pos, const S_SEARCHINFO *info, int e
 
 //Quiescence search function to check if there are captures that can change the game
 
-int Quiescence(int alpha,int beta,S_BOARD *pos,S_SEARCHINFO *info, S_PVTABLE *table){
+int Quiescence(int alpha,int beta,S_BOARD *pos,S_SEARCHINFO *info, S_PVTABLE *table, int threadNum){
 
     int value,moveInLoop;
     int best;
 
     //check up for limits
-    if((pos->search->nodes & 2047)==0)checkUp(info);
+    if(threadNum == 0 && (pos->search->nodes & 511) == 0) checkUp(info);
 
     //update for uci
     addThreadCounter(&pos->search->nodes);
@@ -262,7 +263,7 @@ int Quiescence(int alpha,int beta,S_BOARD *pos,S_SEARCHINFO *info, S_PVTABLE *ta
         StateInfo st;
         makeMoveQSearch(pos, moveInLoop, &st);
         prefetchTT(table, pos->st->posKey);
-        value=-Quiescence(-beta,-alpha,pos,info,table);
+        value=-Quiescence(-beta,-alpha,pos,info,table,threadNum);
         takeMove(pos);
 
         if(info->stopped==TRUE)return 0;
@@ -323,14 +324,14 @@ int AlphaBeta(int alpha,int beta,int depth,S_BOARD *pos,S_SEARCHINFO *info, S_PV
 
     //go to qsearch if depth<=0 AND we are not in check.
     if(depth<=0 && !inCheck){
-        return Quiescence(alpha,beta,pos,info, table);
+        return Quiescence(alpha,beta,pos,info, table, threadNum);
     }
 
     //clamp depth to a non-negative value right after the qsearch
     depth = MAX(0, depth);
 
     //see if we should abort the search
-    if((pos->search->nodes & 2047)==0)checkUp(info);
+    if(threadNum == 0 && (pos->search->nodes & 511) == 0) checkUp(info);
 
     //for uci updates
     pos->seldepth=rootNode ? 0 : MAX(pos->seldepth,pos->ply);
@@ -586,7 +587,7 @@ int AlphaBeta(int alpha,int beta,int depth,S_BOARD *pos,S_SEARCHINFO *info, S_PV
                 // to filter captures before spending a depth-4 verification search.
                 value = pos->st->checkersBB
                       ? -AlphaBeta(-rBeta, -rBeta + 1, 0, pos, info, table, threadNum, TRUE, !cutNode, NULL)
-                      : -Quiescence(-rBeta, -rBeta + 1, pos, info, table);
+                      : -Quiescence(-rBeta, -rBeta + 1, pos, info, table, threadNum);
 
                 if (value >= rBeta && depth - 4 > 0 && !info->stopped)
                     value = -AlphaBeta(-rBeta, -rBeta + 1, depth - 4, pos, info, table, threadNum, TRUE, !cutNode, NULL);
@@ -1472,13 +1473,13 @@ void IterativeDeepening(THREAD_SEARCH_WORKER *workerthread){
                 //instability: widen the budget if the root best move keeps flipping
                 double bestMoveInstability = 1.0 + 1.8519 * bestMoveChanges;
                 
-                double totalTime = (info->optimumTime - info->starttime)
+                double totalTime = (double)(info->optimumTime - info->starttime)
                                   * fallingEval * reduction * bestMoveInstability;
-                
+
                 if(rootLegalMoves == 1 && totalTime > 5.0) totalTime = 5.0;
-                
-                int elapsed = getTimeMs() - info->starttime;
-                
+
+                double elapsed = (double)(getTimeMs() - info->starttime);
+
                 //nodesEffort: if nearly all nodes went into the current best move and
                 //we're already past a chunk of budget, stop early regardless
                 int fi, bestFi = -1;
@@ -1486,8 +1487,8 @@ void IterativeDeepening(THREAD_SEARCH_WORKER *workerthread){
                     if(pos->search->rootEffortMove[fi]==workerthread->bestMove){ bestFi=fi; break; }
                 int nodesEffort = (bestFi>=0 && pos->search->nodes>0)
                                  ? (int)((pos->search->rootEffortNodes[bestFi]*100000ULL)/pos->search->nodes) : 0;
-                
-                int maxElapsed = info->timeSet ? (info->stoptime - info->starttime) : (int)totalTime;
+
+                double maxElapsed = info->timeSet ? (double)(info->stoptime - info->starttime) : totalTime;
                 int shouldStop = (currentDepth>=10 && nodesEffort>=97000 && elapsed>totalTime*0.6539) ||
                                  (elapsed > totalTime) ||
                                  (elapsed > maxElapsed);

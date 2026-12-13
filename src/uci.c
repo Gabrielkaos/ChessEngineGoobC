@@ -64,7 +64,7 @@ void UciReportCurrentMove(int depth,int move,int currmovenumber){
 void UciReport(const S_SEARCHINFO *info, S_PVTABLE *table,S_BOARD *pos,int alpha,int beta,int value,int currentDepth,int pvMoves,int multiPvNum){
     int pvNum;
 
-    int elapsed     = getTimeMs()-info->starttime;
+    int64_t elapsed = (int64_t)(getTimeMs() - info->starttime);
     int bounded     = MAX(alpha, MIN(value, beta));
 
 
@@ -136,7 +136,7 @@ void UciReport(const S_SEARCHINFO *info, S_PVTABLE *table,S_BOARD *pos,int alpha
             printf("wdl %d %d %d ", wdl_w, wdl_d, wdl_l);
         }
 
-    printf("time %d nodes %"PRIu64" hashfull %d tbhits %"PRIu64" ",
+    printf("time %" PRId64 " nodes %"PRIu64" hashfull %d tbhits %"PRIu64" ",
            elapsed, NodesSearchedThreadPool(info), hashfullTT(table), TbHitsThreadPool(info));
 
     //pv printing
@@ -157,7 +157,7 @@ void UciSetOption(char *line,S_BOARD *pos,S_SEARCHINFO *info){
         InitPvTable(pvTable, MB,1);
     }
     else if (!strncmp(line, "setoption name Move Overhead value ", 35)) {
-        int mo = 50;
+        int mo = 10;
         sscanf(line, "%*s %*s %*s %*s %*s %d", &mo);
         if(mo < 0) mo = 0;
         if(mo > 5000) mo = 5000;
@@ -165,7 +165,7 @@ void UciSetOption(char *line,S_BOARD *pos,S_SEARCHINFO *info){
         printf("info string Move Overhead set to %d\n", mo);
     }
     else if (!strncmp(line, "setoption name MoveOverhead value ", 34)) {
-        int mo = 50;
+        int mo = 10;
         sscanf(line, "%*s %*s %*s %*s %d", &mo);
         if(mo < 0) mo = 0;
         if(mo > 5000) mo = 5000;
@@ -427,9 +427,9 @@ void parseGo(char* line,S_SEARCHINFO *info,S_BOARD *pos, S_PVTABLE *table){
     info->mateLimit   =-1;
 
     int depth       =-1;
-    int movetime    =-1;
-    int time        =-1;
-    int inc         =0;
+    int64_t movetime =-1;
+    int64_t time     =-1;
+    int64_t inc      =0;
     U64 nodestogo   =0;
     char *ptr       =NULL;
     int ponder      =FALSE;
@@ -442,22 +442,22 @@ void parseGo(char* line,S_SEARCHINFO *info,S_BOARD *pos, S_PVTABLE *table){
         ponder=TRUE;
     }
     if((ptr=strstr(line,"binc")) && pos->side==BLACK){
-        inc=atoi(ptr+5);
+        inc=strtoll(ptr+5, NULL, 10);
     }
     if((ptr=strstr(line,"winc")) && pos->side==WHITE){
-        inc=atoi(ptr+5);
+        inc=strtoll(ptr+5, NULL, 10);
     }
     if((ptr=strstr(line,"btime")) && pos->side==BLACK){
-        time=atoi(ptr+6);
+        time=strtoll(ptr+6, NULL, 10);
     }
     if((ptr=strstr(line,"wtime")) && pos->side==WHITE){
-        time=atoi(ptr+6);
+        time=strtoll(ptr+6, NULL, 10);
     }
     if((ptr=strstr(line,"movestogo"))){
         movestogo=atoi(ptr+10);
     }
     if((ptr=strstr(line,"movetime"))){
-        movetime=atoi(ptr+9);
+        movetime=strtoll(ptr+9, NULL, 10);
     }
     if((ptr=strstr(line,"depth"))){
         depth=atoi(ptr+6);
@@ -478,77 +478,78 @@ void parseGo(char* line,S_SEARCHINFO *info,S_BOARD *pos, S_PVTABLE *table){
     if(time != -1){
         if (movetime != -1) {
             info->timeSet  =TRUE;
-            info->stoptime =info->starttime + time;
+            info->stoptime =info->starttime + (U64)MAX((int64_t)1, time);
             info->maximumTime =info->stoptime;
             info->softTimeSet = FALSE;
         } else {
-            int moveOverhead = info->moveOverhead;           
-            
+            int64_t moveOverhead = info->moveOverhead;
+
             // maximum move horizon (mtg), capped like SF's centiMTG (max 50 moves)
-            int centiMTG = (movestogo > 0) ? MIN(movestogo * 100, 5000) : 5051;
-            if (time < 1000) {
-                centiMTG = (int)(time * 5.051);
+            int64_t centiMTG = (movestogo > 0) ? MIN((int64_t)movestogo * 100, (int64_t)5000) : 5051;
+            if (time < 1000 && movestogo == 0) {
+                centiMTG = (int64_t)((double)time * 5.051);
             }
             if (centiMTG < 1) centiMTG = 1;
 
-            int timeLeft = time + (inc * (centiMTG - 100) - moveOverhead * (200 + centiMTG)) / 100;
+            int64_t timeLeft = time + (inc * (centiMTG - 100) - moveOverhead * (200 + centiMTG)) / 100;
             if (timeLeft < 1) timeLeft = 1;
-            
+
             double optScale, maxScale;
             int ply = pos->hisPly + pos->gamePlyOffset;
-            
+
             if (movestogo == 0) {
                 double timeForLog = time > 1 ? (double)time : 1.0;
                 double logTimeInSec = log10(timeForLog / 1000.0);
                 if (logTimeInSec < -3.0) logTimeInSec = -3.0; // avoid infinity if time is tiny
-                
+
                 double optConstant = 0.0032116 + 0.000321123 * logTimeInSec;
                 if (optConstant > 0.00508017) optConstant = 0.00508017;
-                
+
                 double maxConstant = 3.3977 + 3.03950 * logTimeInSec;
                 if (maxConstant < 2.94761) maxConstant = 2.94761;
-                
+
                 if (info->originalTimeAdjust < 0.0) {
                     info->originalTimeAdjust = 0.3128 * log10((double)timeLeft) - 0.4354;
                     if (info->originalTimeAdjust < 0.5) info->originalTimeAdjust = 0.5;
                 }
-                
+
                 double term1 = 0.0121431 + pow(ply + 2.94693, 0.461073) * optConstant;
-                double term2 = 0.213035 * time / timeLeft;
+                double term2 = 0.213035 * (double)time / (double)timeLeft;
                 optScale = (term1 < term2 ? term1 : term2) * info->originalTimeAdjust;
                 if (optScale < 0.0) optScale = 0.0;
-                
+
                 maxScale = 6.67704;
                 double maxScaleCand = maxConstant + ply / 11.9847;
                 if (maxScaleCand < maxScale) maxScale = maxScaleCand;
             } else {
-                double term1 = (0.88 + ply / 116.4) / (centiMTG / 100.0);
-                double term2 = 0.88 * time / timeLeft;
+                double term1 = (0.88 + ply / 116.4) / ((double)centiMTG / 100.0);
+                double term2 = 0.88 * (double)time / (double)timeLeft;
                 optScale = (term1 < term2 ? term1 : term2);
-                maxScale = 1.3 + 0.11 * (centiMTG / 100.0);
+                maxScale = 1.3 + 0.11 * ((double)centiMTG / 100.0);
             }
-            
-            int optimumTime = (int)(optScale * timeLeft);
-            int minOpt = (time > moveOverhead) ? (time - moveOverhead) / (centiMTG / 100 + 2) : 1;
-            if (minOpt < 1) minOpt = 1;
-            if (optimumTime < minOpt) optimumTime = minOpt;
-            
-            int maximumTimeFromOpt = (int)(maxScale * optimumTime);
-            int maximumTimeFromRemaining = (int)(0.825179 * time - moveOverhead);
-            
-            int max_tmp = (maximumTimeFromOpt < maximumTimeFromRemaining) ? maximumTimeFromOpt : maximumTimeFromRemaining;
-            max_tmp -= 10;                              
+
+            int64_t optimumTime = (int64_t)(optScale * (double)timeLeft);
+            if (optimumTime < 1) optimumTime = 1;
+            if (time > moveOverhead && optimumTime > time - moveOverhead) {
+                optimumTime = time - moveOverhead;
+            }
+
+            int64_t maximumTimeFromOpt = (int64_t)(maxScale * (double)optimumTime);
+            int64_t maximumTimeFromRemaining = (int64_t)(0.825179 * (double)time - (double)moveOverhead);
+
+            int64_t max_tmp = (maximumTimeFromOpt < maximumTimeFromRemaining) ? maximumTimeFromOpt : maximumTimeFromRemaining;
+            max_tmp -= 10;
             if (max_tmp < optimumTime) max_tmp = optimumTime;
-            int maximumTime = max_tmp;
-            
-            info->timeSet  =TRUE;
-            info->stoptime =info->starttime + maximumTime;
+            int64_t maximumTime = max_tmp;
+
+            info->timeSet     = TRUE;
+            info->stoptime    = info->starttime + (U64)maximumTime;
             info->maximumTime = info->stoptime;
-            
-            if (info->setOptionPonder) optimumTime += optimumTime / 4;   
-            
+
+            if (info->setOptionPonder) optimumTime += optimumTime / 4;
+
             info->softTimeSet = TRUE;
-            info->optimumTime = info->starttime + optimumTime;
+            info->optimumTime = info->starttime + (U64)optimumTime;
         }
     }
 
@@ -627,7 +628,7 @@ void uciPrint(){
     printf("option name Threads type spin default 1 min 1 max %d\n",MAXTHREADS); //1
     printf("option name MultiPV type spin default 1 min 1 max %d\n",MAXPOSMOVES); //1b
     printf("option name Hash type spin default %d min 4 max %d\n",defaultHash,maxHash); //1
-    printf("option name Move Overhead type spin default 50 min 0 max 5000\n");
+    printf("option name Move Overhead type spin default 10 min 0 max 5000\n");
     printf("option name Clear Hash type button\n"); //12
     printf("option name Ponder type check default false\n"); //10
     printf("option name UCI_AnalyseMode type check default false\n"); //15
@@ -670,9 +671,10 @@ void InitUciDefaults(S_BOARD *pos,S_SEARCHINFO *info){
 	info->bruteForceMode         =FALSE;
 	info->multiPV                =1;
 	info->originalTimeAdjust     =-1.0;
-    info->moveOverhead = 50;
+    info->moveOverhead = 10;
     info->previousTimeReduction = 1.0;   // SF starts this at 1
-    info->bestPreviousScore = INFINITE_BOUND; // SF starts this effectively "infinite" so first move isn't treated as a falling eval
+    // SF initializes these to infinite so move 1 gets neutral iterValue (0) and the cold-start fallingEval boost
+    info->bestPreviousScore = INFINITE_BOUND;
     info->bestPreviousAverageScore = INFINITE_BOUND;
     SyzygyProbeDepth             =1;
     Syzygy50MoveRule             =TRUE;

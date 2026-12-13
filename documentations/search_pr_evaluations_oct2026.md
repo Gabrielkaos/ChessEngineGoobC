@@ -1158,7 +1158,32 @@ Tested against `GOOB 3` (`15e1eff`, baseline binary `tools/sprt/bin/GOOB-3-base`
 
 ---
 
-## 60. Summary of All Merged Features on `main`
+## 60. Round 58: Time Management Correctness, 64-bit Arithmetic, Overhead & CheckUp Fixes (`tm/pr1-correctness-overhead`) (December 12–13, 2026)
+
+Tested against `GOOB 4-BETA` pre-change baseline on `main` (`d7207a7`, baseline binary `tools/sprt/bin/GOOB-4-base-tm1`, `bench.py 12` `680,105` nodes):
+
+| Match / Run | TC | Mode | Games | Record (W - L - D) | Score | Elo Diff | LLR | Timeouts (NEW / BASE) | Verdict |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`tm1-stc`** | `6+0.06` | SPRT `[0, 3]` | 1,186 | 337 - 237 - 612 | 54.22% | **+29.36 ± 10.27** | +2.95 (100.1%) | `0 / 0` | **H1 Accepted** |
+| **`tm1-sd3`** | `3+0` | Fixed 250 pairs | 500 | 127 - 134 - 239 | 49.30% | -4.86 ± 18.83 | — | **`0 / 8`** | **Zero `NEW` Forfeits** |
+| **`tm1-cyc`** | `40/10` | Fixed 250 pairs | 500 | 125 - 113 - 262 | 51.20% | +8.34 ± 16.22 | — | `0 / 0` | **Positive / No Forfeits** |
+| **`tm1-ltc`** | `30+0.3` | SPRT `[-3, 1]` | 5,438 | 1312 - 1282 - 2844 | 50.28% | **+1.92 ± 4.34** | +2.37 (80.6%) | `0 / 0` | **Accepted by User** |
+
+* **Changes (`src/uci.c`, `src/search.c`, `src/README.md`):**
+  1. **64-bit TM arithmetic:** Switched `movetime`, `time`, `inc`, `moveOverhead`, `centiMTG`, `timeLeft`, `optimumTime`, `maximumTime`, `UciReport()` elapsed time (`%" PRId64 "`), `checkUp()` grace/budget, and `IterativeDeepening()` elapsed checks to `int64_t` / `double` with `strtoll()` parsing, preventing 32-bit overflow on large increments and unsigned underflow.
+  2. **Sub-second cyclic guard:** Added `&& movestogo == 0` to `if (time < 1000)` in `parseGo()` so sub-second cyclic scrambles (`40/X`) preserve their true `movestogo` horizon instead of shrinking to ~40 moves.
+  3. **Default `Move Overhead = 10` ms & removal of sudden-death `minOpt` floor:** Lowered default `Move Overhead` from `50` to `10` ms (matching Stockfish 19) and removed the `minOpt` floor whose shrinking denominator accelerated sudden-death burn rate below 1 second.
+  4. **Main-thread 512-node `checkUp()`:** Passed `threadNum` into `Quiescence()` and restricted `checkUp()` to `threadNum == 0` every `512` nodes (`(pos->search->nodes & 511) == 0`) instead of every thread every `2048` nodes.
+* **Correctness & Bench:** Clean `-O3` native build (`tools/sprt/bin/GOOB-4-tm1`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, `perfttest = 33/33` passed, `eval` symmetry `22 / 22 / 22`, and `bench.py 12 = 680,105` nodes (`256 ms`, `2,656,660` nps — 100% node-identical to baseline). Targeted UCI TM sanity checks verified `Move Overhead` default `10`, `800 ms` + `movestogo 1` finishing in `677.6 ms`, `150 ms` / `50 ms` sudden-death returning in `1.5 ms` / `2.0 ms`, `5400000 ms` + `500000 ms` increment searching cleanly to depth 19, and `Threads=4` `movetime 200` stopping in `200.3 ms`.
+* **Match Details (`fastchess` pentanomial, `1` thread, `32 MB` hash, `8` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`):**
+  * **`tm1-stc` (`6+0.06`, `gainer [0, 3]`):** `nElo +56.83 ± 19.77`, `LOS 100.00%`, `DrawRatio 49.58%`, `PairsRatio 1.90`, `Ptnml(0-2): [2, 101, 294, 187, 9]`, `WL/DD Ratio 0.81`, `LLR +2.95` (H1 accepted in 1,186 games). Log: `tools/sprt/logs/tm1-stc.log`.
+  * **`tm1-sd3` (`3+0`, fixed 500g):** `nElo -7.87 ± 30.45`, `LOS 30.62%`, `DrawRatio 40.40%`, `PairsRatio 0.84`, `Ptnml(0-2): [4, 77, 101, 58, 10]`, `WL/DD Ratio 0.94`. `BASE` suffered `8` time forfeits (`1–2 ms` overruns); `NEW` suffered `0`. Log: `tools/sprt/logs/tm1-sd3.log`.
+  * **`tm1-cyc` (`40/10`, fixed 500g):** `nElo +15.68 ± 30.45`, `LOS 84.35%`, `DrawRatio 46.80%`, `PairsRatio 1.18`, `Ptnml(0-2): [1, 60, 117, 70, 2]`, `WL/DD Ratio 0.77`, `0` timeouts. Log: `tools/sprt/logs/tm1-cyc.log`.
+  * **`tm1-ltc` (`30+0.3`, `nonreg [-3, 1]`):** `nElo +4.07 ± 9.23`, `LOS 80.64%`, `DrawRatio 57.15%`, `PairsRatio 1.05`, `Ptnml(0-2): [6, 562, 1554, 590, 7]`, `WL/DD Ratio 0.84`, `LLR +2.37` (`80.6%` of `+2.94`) at 5,438 games, `0` timeouts. Accepted by user before hitting `+2.94` due to LTC runtime. Log: `tools/sprt/logs/tm1-ltc.log`.
+
+---
+
+## 61. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1193,6 +1218,7 @@ Tested against `GOOB 3` (`15e1eff`, baseline binary `tools/sprt/bin/GOOB-3-base`
 31. `fix/nmp-cutnode-guards`: Pass `!cutNode` to null-move child, drop `moveStack[ply - 2] != NULLMOVE` block, and scope verification NMP lockout to `nmpSide` (-12.37% depth-15 nodes, +2.50 ± 4.26 Elo, `nonreg` `[-3, 1]` H1 accepted, LLR `+2.96` in 7,490 games, `87.53%` LOS).
 32. `search/good-noisy-chist-see`: Gate `STAGE_GOOD_NOISY` (`NORMAL_PICKER`) SEE threshold on pure capture history `MAX(-160, -chist / 32)` (-22.1% depth-12 nodes, +3.94 ± 3.08 Elo, `gainer` `[0, 3]` H1 accepted, LLR `+2.97` in 13,920 games, `99.40%` LOS).
 33. `fix/tt-fmr-mate-downgrade`: Downgrade unreachable 50-move mate and Syzygy TB scores in `valueFromTT()` to `±(TB_WIN_VALUE - MAXDEPTH - 1)` (+2.48 ± 4.26 Elo, `nonreg` `[-3, 1]` H1 accepted, LLR `+2.95` in 7,282 games, `87.34%` LOS).
+34. `tm/pr1-correctness-overhead` *(Round 58, branch ready to merge)*: 64-bit TM arithmetic, `movestogo == 0` guard on sub-second `centiMTG`, default `Move Overhead = 10` ms, removal of sudden-death `minOpt` floor, and main-thread 512-node `checkUp()` (+29.36 ± 10.27 Elo in `6+0.06` H1 accepted, LLR `+2.95`; +1.92 ± 4.34 Elo in `30+0.3` `LLR +2.37` at 5,438 games, accepted by user; 0 timeouts vs 8 on `BASE` in `3+0`; +8.34 ± 16.22 Elo in `40/10`).
 
 
 **Removed again in Round 17 (ablation):** the gives-check LMR deduction from item 12 and the capture futility pruning from item 4, together with Surprise-SRD, the TT research-margin cutoff and history extensions, which predate this report.
@@ -1201,7 +1227,7 @@ Tested against `GOOB 3` (`15e1eff`, baseline binary `tools/sprt/bin/GOOB-3-base`
 
 ---
 
-## 61. Closing Instructions for GitHub PRs
+## 62. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`

@@ -8,7 +8,7 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 
 > **Status (update as phases complete):**
 > - **Phase 0 (Baseline freeze & hardware check):** Pending
-> - **Phase 1 (Quick wins in search, LMR, Time Management, and SPSA `full3`):** Rounds 56 (`material-eval-scaling`) and 57 (`major-corr-hist`) stopped early & reverted; remaining items pending
+> - **Phase 1 (Quick wins in search, LMR, Time Management, and SPSA `full3`):** Round 58 (`tm/pr1-correctness-overhead`) accepted (`+29.36 ± 10.27` Elo `6+0.06` H1; `+1.92 ± 4.34` Elo `30+0.3` `LLR +2.37` at 5,438g; `0` timeouts vs `8` on BASE in `3+0`); Rounds 56 (`material-eval-scaling`) and 57 (`major-corr-hist`) stopped early & reverted; remaining items pending
 > - **Phase 2 (Multi-thread Lazy SMP overhaul — per-thread tables & diversification):** Full per-thread `S_SHARED_TABLES` stopped early at 600g (`4T`, `-16.81 ± 14.23` Elo, `LLR -1.04`, no verdict yet — rejected for now & reverted; Round 55)
 > - **Phase 3 (From-scratch NNUE pipeline, calibration, CUDA trainer, Lichess taper, Datagen v3):** Pending
 > - **Phase 4 (NNUE architecture upgrade — Pairwise / L2-L3 head / 8–16 king buckets / Dual-net):** Pending
