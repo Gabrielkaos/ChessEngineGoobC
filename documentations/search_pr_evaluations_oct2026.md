@@ -1198,7 +1198,22 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`a17c5a0`, baseline b
 
 ---
 
-## 62. Summary of All Merged Features on `main`
+## 62. Round 60: Intra-Iteration & SMP `bestMoveChanges` (`tm/pr3b-intra-smp-bestmove-changes`) (December 14–15, 2026)
+
+Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`7e9b04c`, baseline binary `tools/sprt/bin/GOOB-4-base-tm3b`, `bench.py 12` `680,105` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`tm/pr3b-intra-smp-bestmove-changes`** | **REVERTED** | 5,276 | 1255 - 1253 - 2768 | 50.02% | **+0.13 ± 4.65** | -0.73 (-24.7%) | **Stopped Early by User — Not Accepted & Reverted** |
+
+* **Changes (`src/board.h`, `src/search.c`, `src/README.md`):** Added per-thread `bestMoveChanges` to `S_SEARCH_THREAD`, incremented atomically on every root overtake (`rootNode && Legal > 1 && pos->currentPvNum == 0` when `Score > alpha`), drained and averaged across active Lazy SMP worker threads via `DrainBestMoveChangesThreadPool()`, and fed `totBestMoveChanges` into `bestMoveInstability`.
+* **Correctness & Bench:** Clean `-O3` native build (`tools/sprt/bin/GOOB-4-tm3b`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, `Threads=4` timed check (`go wtime 5000 btime 5000 winc 50 binc 50`) stopped cleanly in `254.8 ms`, and `bench.py 12 = 680,105` nodes (`252 ms`, `2,698,829` nps — 100% node-identical to baseline).
+* **Match:** `caffeinate -di tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-tm3b tools/sprt/bin/GOOB-4-base-tm3b tm3b-stc 6+0.06 8`, gainer SPRT `[0.00, 3.00]` logistic, `fastchess` pentanomial, `6+0.06`, `1` thread, `32 MB` hash, `8` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`. Stopped at 5,276 games: `nElo +0.27 ± 9.37`, `LOS 52.21%`, `DrawRatio 54.36%`, `PairsRatio 1.01`, `Ptnml(0-2): [18, 581, 1434, 591, 14]`, `WL/DD Ratio 0.80`, `LLR -0.73 (-24.7%)`, `0` timeouts. Log: `tools/sprt/logs/tm3b-stc.log`.
+* **Post-Mortem & Action:** **Stopped by user and reverted completely from `src/board.h`, `src/search.c`, and `src/README.md` (`main` at `510d1f1`, `bench.py 12` `680,105` nodes).** Completely flat at `1T` (`+0.13 ± 4.65` Elo over 5,276 games); the existing `bestMoveInstability` weight (`1.8519`) was not retuned for higher intra-iteration counts, and SMP averaging has no effect in 1-thread testing. Only worth revisiting alongside `Threads >= 4` testing or unified TM SPSA tuning in `src/tune.h`.
+
+---
+
+## 63. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1242,7 +1257,7 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`a17c5a0`, baseline b
 
 ---
 
-## 63. Closing Instructions for GitHub PRs
+## 64. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`
