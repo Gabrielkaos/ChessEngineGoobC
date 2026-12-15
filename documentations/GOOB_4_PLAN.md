@@ -7,9 +7,13 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 ---
 
 > **Status (update as phases complete):**
-> - **Phase 0 (Baseline freeze & hardware check):** Pending
-> - **Phase 1 (Quick wins in search, LMR, Time Management, and SPSA `full3`):** Round 58 (`tm/pr1-correctness-overhead`) merged (`a17c5a0`, `+29.36 ± 10.27` Elo `6+0.06` H1; `+1.92 ± 4.34` Elo `30+0.3` `LLR +2.37` at 5,438g; `0` timeouts vs `8` on BASE in `3+0`); Round 59 (`tm/pr2-continuous-node-effort`) H0 rejected & reverted (`-2.73 ± 4.06` Elo); Rounds 56 (`material-eval-scaling`) and 57 (`major-corr-hist`) stopped early & reverted; remaining items pending
-> - **Phase 2 (Multi-thread Lazy SMP overhaul — per-thread tables & diversification):** Full per-thread `S_SHARED_TABLES` stopped early at 600g (`4T`, `-16.81 ± 14.23` Elo, `LLR -1.04`, no verdict yet — rejected for now & reverted; Round 55)
+> - **Phase 0 (Baseline freeze & hardware check):** Partially done — `tools/sprt/bin/GOOB-3-base` frozen (`bench.py 12` = `680,105` nodes), `GOOB 4-BETA` initialized (`d7207a7`), and macOS/`fastchess` SPSA support added in `tools/spsa/spsa.py`; pending: `memtest86+` on Linux training PC and verifying `tools/book_test.epd` for NNUE tests
+> - **Phase 1 (Quick wins in search, LMR, Time Management, and SPSA `full3`):**
+>   - **Merged:** Round 58 (`tm/pr1-correctness-overhead`, `a17c5a0`, `+29.36 ± 10.27` Elo `6+0.06` H1; `+1.92 ± 4.34` Elo `30+0.3` `LLR +2.37` at 5,438g; `0` vs `8` timeouts in `3+0`; `+8.34 ± 16.22` Elo in `40/10`)
+>   - **Rejected / Reverted:** Round 56 (`search/material-eval-scaling`, stopped at 11,842g, `+2.76 ± 3.34` Elo, `LLR +1.30`), Round 57 (`search/major-corr-hist`, stopped at 10,838g, `+1.31 ± 3.63` Elo, `LLR -1.72`), Round 59 (`tm/pr2-continuous-node-effort`, H0 accepted in 7,134g, `-2.73 ± 4.06` Elo, `LLR -2.95`), and `tm/pr3a-smooth-time-reduction` (stopped early at 4,478g, `-3.10 ± 5.35` Elo, `LLR -1.85`, discarded)
+>   - **WIP / Paused:** `tm/pr3b-intra-smp-bestmove-changes` (intra-iteration / SMP-aggregated `bestMoveChanges`, uncommitted on current branch; `tm3b-stc` paused at 1,956g, `-0.36 ± 7.50` Elo, `LLR -0.38`)
+>   - **Remaining pending:** Fractional fixed-point LMR, exposing hardcoded search tables & remaining TM constants in `src/tune.h`, depth-scaled quiet-history pruning / Round 43–44 candidates, and SPSA `full3`
+> - **Phase 2 (Multi-thread Lazy SMP overhaul — selective per-thread tables & diversification):** Full per-thread `S_SHARED_TABLES` stopped early at 600g (`4T`, `-16.81 ± 14.23` Elo, `LLR -1.04`, no verdict yet — rejected for now & reverted; Round 55); selective hot-table split (`histtable`/`chist`/`cmtable` only) + worker diversification pending
 > - **Phase 3 (From-scratch NNUE pipeline, calibration, CUDA trainer, Lichess taper, Datagen v3):** Pending
 > - **Phase 4 (NNUE architecture upgrade — Pairwise / L2-L3 head / 8–16 king buckets / Dual-net):** Pending
 > - **Phase 5 (Post-net SPSA `full4`, NPS profiling, cross-platform GOOB 4 verification):** Pending
@@ -26,6 +30,7 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 | **Built-in `bench 12` (30 pos)** | `1,515,605` nodes (`2,626,698` nps on Apple Silicon `arm64` universal) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
 | **`tools/sprt/bench.py` (16 pos, d12)** | `680,105` nodes (`2,720,420` nps on Apple Silicon `arm64` universal) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
 | **Release Strength Match** | `+504.32 ± 48.49 Elo` vs GOOB 2.1 (`451W - 3L - 46D`, 500 games, `6+0.06`, 1T, 32 MB) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
+| **Current `main` (`GOOB 4-BETA`)** | `7e9b04c` (includes `tm/pr1-correctness-overhead` `a17c5a0`; `bench.py 12 = 680,105` nodes, bit-identical to GOOB 3; `tools/sprt/bin/GOOB-3-base` frozen) | [`search_pr_evaluations_oct2026.md`](search_pr_evaluations_oct2026.md) |
 
 ---
 
@@ -53,14 +58,14 @@ In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experim
 ### 1.3 Unexploited Search, Tuning, and SMP Gaps in `src/`
 * **Coarse LMR adjustments:** Round 29 converted `LMRTable` to `1024`-scaled fixed-point (`1024 = 1 ply`), yet [`src/search.c`](../src/search.c#L815-L832) still uses rigid `±1024` integer steps for `!improving`, `!pvNode`, `inCheck`, `isSpecial`, `cutNode`, and `ttCapture`.
 * **Stale SPSA & hardcoded heuristics:** The last merged full SPSA was `full1` (Round 24; `full2` in Round 28 was stopped at +0.61 ± 2.48 Elo before Rounds 29–54 rewrote ProbCut, fixed-point LMR, check evasions, from-to history, TT fail-low preservation, NMP `cutNode`, and capture-history SEE). Moreover, several high-impact constants are **not** in [`src/tune.h`](../src/tune.h):
-  * Time management formulas in [`src/uci.c`](../src/uci.c#L505-L537) and [`src/search.c`](../src/search.c#L1461-L1493) (still un-tuned Stockfish constants).
+  * Time management formulas: Round 58 (`tm/pr1-correctness-overhead`) fixed 64-bit TM arithmetic, the sub-second cyclic guard, default `Move Overhead = 10` ms, sudden-death `minOpt` removal, and main-thread 512-node `checkUp()`, while the Stockfish-derived scaling constants in [`src/uci.c`](../src/uci.c#L487-L543) and [`src/search.c`](../src/search.c#L1462-L1494) remain hardcoded and untuned.
   * `LateMovePruningCounts[2][9]` in [`src/search.h`](../src/search.h#L20-L23).
   * `CORR_UP_PAWN_W`, `CORR_UP_MINOR_W`, `CORR_UP_NONPAWN_W` in [`src/correction.c`](../src/correction.c#L27-L29).
   * Move-ordering constants (`MVVAugment` in [`src/movepicker.c`](../src/movepicker.c#L11), `SEEPieceValues`, and per-slot continuation history weights).
-* **No material/endgame eval scaling:** GOOB only deflates eval on the 50-move clock (`adjustEvalOnFmr` in [`src/search.c`](../src/search.c#L131-L134)), with no drawish-endgame or material-phase scaling.
+* **No drawish-endgame eval scaling:** GOOB only deflates eval on the 50-move clock (`adjustEvalOnFmr` in [`src/search.c`](../src/search.c#L131-L134)). Generic `(210 + material) / 256` phase scaling was tested in Round 56 and reverted (small/slow gain given 8 NNUE output buckets); only drawish-endgame-specific scaling remains a candidate.
 * **Multi-thread Lazy SMP bottleneck:** In [`src/board.h`](../src/board.h#L98-L108), `S_SHARED_TABLES` shares **all** history and correction tables (`continuation`, `chist`, `histtable`, `cmtable`, `pawnCorrHist`, `nonPawnCorrHist`, `minorCorrHist`, `pawnHist`, `contCorrHist`) globally across all worker threads:
   * Every beta cutoff and correction update causes cross-core cache-line invalidations and non-atomic `int16_t` data races.
-  * Threads cannot diverge naturally via independent histories; the only thread diversification in [`src/search.c`](../src/search.c#L1283) is `ScoreWindow + (threadNum % 8)`.
+  * Privatizing all of `S_SHARED_TABLES` regressed in Round 55 (`4T`, `-16.81 ± 14.23` Elo due to a 4x working set and slower warmup on the 6 MB `pawnHist` + correction tables), so future SMP work should isolate only the small hot tables (`histtable`, `chist`, `cmtable`) while adding worker diversification beyond `ScoreWindow + (threadNum % 8)` ([`src/search.c`](../src/search.c#L1283)).
 
 ---
 
@@ -100,6 +105,7 @@ In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experim
 | `search/material-eval-scaling` (`(210 + material) / 256`) | Search Round 56 | `+2.76 ± 3.34` Elo (`1T`, `LLR +1.30`, stopped at 11,842g — no verdict, not accepted) | NNUE already has 8 material buckets + Stockfish-labeled training data; only revisit with drawish endgame-specific scaling (e.g. OCB) if needed |
 | `search/major-corr-hist` (`majorHash` / `majorCorrHist`) | Search Round 57 | `+1.31 ± 3.63` Elo (`1T`, `3+0.03`, `LLR -1.72` on `[0, 5]`, stopped at 10,838g — not accepted & reverted) | Already partially covered by `nonPawnCorrHist[WHITE/BLACK]` + `pkHash`; only revisit with unified tuning if SPSA warrants it |
 | `tm/pr2-continuous-node-effort` (`nodeFactor = 2.0 - 1.5 * bestPct`) | Search Round 59 | `-2.73 ± 4.06` Elo (`1T`, `6+0.06`, `LLR -2.95` H0 accepted in 7,134g — rejected & reverted) | Already extends volatile positions via `fallingEval * reduction * bestMoveInstability`; only revisit as a high-effort-only reduction taper (Stockfish 19 `highBestMoveEffort`) or jointly tuned via SPSA in `tune.h` |
+| `tm/pr3a-smooth-time-reduction` | `tools/sprt/logs/tm3a-stc.log` (Dec 14, 2026) | `-3.10 ± 5.35` Elo (`1T`, `6+0.06`, `1034W - 1074L - 2370D`, `LLR -1.85` at 4,478g — stopped early & discarded, not merged) | Only revisit if jointly tuned with the other TM scaling constants via SPSA in `src/tune.h` |
 | `wdl_lambda = 1.0` / `0.5` at `CP_SCALE=400` | NNUE Round 2 Phase 4 | `0.0` / `-21.0` Elo | Re-test `λ` only **after** fixing `CP_SCALE` to ~155 |
 | `K8` warm-start on 400M / 75% Lichess | NNUE Round 2 Phase 7 | `-6.75 ± 5.66` Elo | Re-test only from scratch on 300M+ pure/balanced self-play |
 | `Gen-4` / `Gen-5` 400M warm-start on 75% Lichess | NNUE Round 2 Phases 8–9 | `+0.1` / `-2.2` Elo | Superseded by Phase 3 pipeline overhaul |
@@ -109,45 +115,49 @@ In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experim
 ## 3. Phased GOOB 4 Roadmap
 
 ### Phase 0: Baseline Freeze & Pre-Flight Checks
-1. Freeze the GOOB 3 baseline binary (`make -C src native` -> `tools/sprt/bin/GOOB-3-base`), record its `bench 12` node count, and verify `tools/sprt/run_sprt.sh` uses `tools/book_test.epd` (or non-datagen openings) for NNUE tests.
-2. Run a memory test (`memtest86+` or equivalent) on the Linux training PC to rule out further RAM bit-flips before running multi-hour GPU training or SPRTs.
+1. **Baseline & Tooling:**
+   * **[Done]** Frozen `tools/sprt/bin/GOOB-3-base` (`bench.py 12 = 680,105` nodes), bumped to `GOOB 4-BETA`, and added macOS/`fastchess` SPSA tooling (`d7207a7`).
+   * **[Pending]** Verify `tools/sprt/run_sprt.sh` uses `tools/book_test.epd` (or non-datagen openings) for NNUE tests.
+2. **[Pending]** Run a memory test (`memtest86+` or equivalent) on the Linux training PC to rule out further RAM bit-flips before running multi-hour GPU training or SPRTs.
 
 ---
 
 ### Phase 1: Quick Wins in Search, Tuning & Time Management
 *Goal: Claim immediate +15 to +35 Elo on top of GOOB 3's mature search before touching NNUE.*
 
-1. **Fractional Fixed-Point LMR (`src/search.c`, `src/tune.h`):**
+1. **[Pending] Fractional Fixed-Point LMR (`src/search.c`, `src/tune.h`):**
    * Replace the coarse `±1024` integer steps in [`src/search.c`](../src/search.c#L815-L846) (`!improving`, `!pvNode`, `inCheck && kingMove`, `isSpecial`, `cutNode`, `ttCapture`, plus noisy LMR terms) with tunable `1024`-scaled `TP(...)` parameters in [`src/tune.h`](../src/tune.h).
    * Add a smooth `(eval - beta)` or `statScore` reduction adjustment where beneficial, and tune the LMR subset via `tools/spsa/spsa.py`.
-2. **Expose Hardcoded Search Tables in `src/tune.h`:**
+2. **[Pending] Expose Hardcoded Search Tables in `src/tune.h`:**
    * Replace static `LateMovePruningCounts[2][9]` ([`src/search.h`](../src/search.h#L20-L23)) with a tunable quadratic formula `a + b * depth * depth` (for non-improving and improving).
    * Expose correction history update weights (`CORR_UP_PAWN_W`, `CORR_UP_MINOR_W`, `CORR_UP_NONPAWN_W` in [`src/correction.c`](../src/correction.c#L27-L29)) and move-ordering weights (`MVVAugment`, quiet history multipliers, continuation slot weights).
 3. **Time Management Overhaul & Tuning (`src/uci.c`, `src/search.c`, `src/tune.h`):**
-   * Move key hardcoded TM constants from [`src/uci.c`](../src/uci.c#L505-L537) and [`src/search.c`](../src/search.c#L1461-L1493) (`fallingEval`, `timeReduction`, `bestMoveInstability`, `nodesEffort` threshold/ratio, `optScale`/`maxScale`) into `tune.h` (or a dedicated TM SPSA pass).
-   * Tune specifically on `5+0.05` and verify with **both** STC (`5+0.05`) and LTC (`30+0.3`) SPRTs, since TM gains often look different at longer time controls.
+   * **[Done]** PR 1 (`tm/pr1-correctness-overhead`, Round 58, `a17c5a0`): 64-bit TM arithmetic, `movestogo == 0` sub-second cyclic guard, default `Move Overhead = 10` ms, removal of sudden-death `minOpt` floor, main-thread 512-node `checkUp()` (`+29.36 ± 10.27` Elo `6+0.06` H1; `+1.92 ± 4.34` Elo `30+0.3` `LLR +2.37`; `0` vs `8` timeouts in `3+0`; `+8.34 ± 16.22` Elo in `40/10`).
+   * **[Rejected / Reverted]** PR 2 (`tm/pr2-continuous-node-effort`, Round 59, H0 `-2.73 ± 4.06` Elo in 7,134g) and PR 3a (`tm/pr3a-smooth-time-reduction`, stopped at 4,478g, `-3.10 ± 5.35` Elo, `LLR -1.85`).
+   * **[WIP / Paused]** PR 3b (`tm/pr3b-intra-smp-bestmove-changes`): intra-iteration / SMP-aggregated `bestMoveChanges` (`tm3b-stc` paused at 1,956g, `-0.36 ± 7.50` Elo, `LLR -0.38`, resumable state in `tools/sprt/logs/tm3b-stc.state.json`).
+   * **[Pending]** Move remaining hardcoded TM constants (`fallingEval`, `timeReduction`, `bestMoveInstability`, `nodesEffort` threshold/ratio, `optScale`/`maxScale`) from [`src/uci.c`](../src/uci.c) and [`src/search.c`](../src/search.c) into `src/tune.h`, tune via dedicated TM SPSA / `full3`, and confirm at both STC (`5+0.05`) and LTC (`30+0.3`).
 4. **Targeted New Search Features (One PR Each):**
-   * **Endgame / Material Eval Scaling:** Scale static NNUE eval down in drawish/low-material structures (e.g. opposite-colored bishops, low pawn count, or general phase scaling `(eval * (base + material)) / denom`, referencing `Stockfish-sf_19` / `berserk-14`). Validate at LTC (`30+0.3`) as well as STC.
-   * **Major-Piece Correction History:** Add a `majorCorrHist` table (rooks + queens + kings) alongside `pawnCorrHist`, `minorCorrHist`, `nonPawnCorrHist`, and `contCorrHist` in [`src/correction.c`](../src/correction.c).
-   * **Depth-Scaled Combined Quiet-History Pruning:** Test replacing/augmenting fixed `CounterMovePruningDepth` / `FollowUpMovePruningDepth` with `hist < -margin * depth` (or `lmrDepth`).
-   * **Revisit Inconclusive Round 37/43/44/46 Candidates:** After `full3` retuning, re-evaluate `search/good-noisy-hist-see` (`+1.69 ± 1.86` Elo, `96.19%` LOS at 40k cap) and `opt/partial-sort-quiets` if relevant.
-5. **Full Post-Round-54 SPSA Retune (`full3`):**
+   * **[Tested & Reverted — Round 56]** Generic material/phase eval scaling (`(210 + material) / 256`); only revisit drawish-endgame-specific scaling (e.g. OCB) if needed.
+   * **[Tested & Reverted — Round 57]** Major-piece correction history (`majorCorrHist`).
+   * **[Pending]** Depth-scaled combined quiet-history pruning: test replacing/augmenting fixed `CounterMovePruningDepth` / `FollowUpMovePruningDepth` with `hist < -margin * depth` (or `lmrDepth`).
+   * **[Pending]** Revisit remaining inconclusive candidates after `full3` retuning (`opt/partial-sort-quiets` Round 43, `search/discovered-checks-ordering` Round 44) — noting Round 37 (`search/good-noisy-hist-see`) was already superseded and merged by Round 53 (`search/good-noisy-chist-see`, `25cd6cd`), and Round 46 (`search/tm-continuous-effort`) was superseded & rejected by Round 59.
+5. **[Pending] Full Post-Round-54 SPSA Retune (`full3`):**
    * Run a long SPSA tune (15k–25k iterations) covering all search + LMR + TM parameters (since `full1` was in Round 24 and `full2` in Round 28 never merged).
-   * Confirm via STC and LTC SPRT against `GOOB-3-base`.
+   * Confirm via STC and LTC SPRT against `GOOB-3-base` (and post-PR-1 `main`).
 
 ---
 
 ### Phase 2: Multi-Thread (Lazy SMP) Overhaul
 *Goal: Unlock +20 to +40+ Elo multi-core scaling (`Threads=4..16`) for CCRL/real-world play.*
 
-1. **Make History & Correction Tables Thread-Local (`src/board.h`, `src/search.c`):**
-   * Move `S_SHARED_TABLES` (`continuation`, `chist`, `histtable`, `cmtable`, `pawnCorrHist`, `nonPawnCorrHist`, `minorCorrHist`, `pawnHist`, `contCorrHist`) out of shared global memory into per-thread storage (`S_SEARCH_THREAD` or per-thread aligned allocations).
-   * Remove cross-core cache-line ping-ponging and non-atomic `int16_t` write races on every beta cutoff.
+1. **Make Hot History Tables Thread-Local (`src/board.h`, `src/search.c`):**
+   * **[Tested & Reverted — Round 55]** Full `S_SHARED_TABLES` privatization per worker (`-16.81 ± 14.23` Elo at `4T`, 600g).
+   * **[Pending]** Selectively move small hot tables (`histtable`, `chist`, `cmtable`) into per-thread storage while keeping `pawnHist` (6 MB) and correction tables shared, removing hot-path cache-line ping-ponging and non-atomic `int16_t` write races without bloating the working set 4x.
    * Update `setupWorkerData()` and `ucinewgame` clear logic so thread 0's tables aren't blindly clobbered or shared across workers.
-2. **Thread Diversification in `IterativeDeepening()` (`src/search.c`):**
+2. **[Pending] Thread Diversification in `IterativeDeepening()` (`src/search.c`):**
    * Currently workers only differ by `delta = ScoreWindow + (threadNum % 8)`.
    * Study `Stockfish-sf_19` and `berserk-14` worker diversification (e.g., odd/even thread depth skips when multiple threads are already on the same depth, or slight per-thread aspiration/LMR offset).
-3. **Multi-Thread Verification:**
+3. **[Pending] Multi-Thread Verification:**
    * Measure `1T / 2T / 4T / 8T` NPS scaling before and after.
    * Run a dedicated **multi-thread SPRT (`Threads=4`, `10+0.1` or `15+0.15`, `Hash=64`)** vs baseline, plus a `1T` non-regression check.
 
@@ -214,8 +224,8 @@ Every candidate below must pass:
 
 | Phase | Focus Area | Relative Effort | Expected Elo Gain | Primary Verification Gate |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase 1** | Fractional LMR, hardcoded tables -> `tune.h`, TM tuning, eval scaling, `full3` SPSA | Low–Medium | **+15 to +35 Elo** | STC (`5+0.05`) + LTC (`30+0.3`) SPRT |
-| **Phase 2** | Thread-local `S_SHARED_TABLES` + Lazy SMP diversification | Low–Medium | **+20 to +40+ Elo** *(4T–16T)* | `Threads=4` SPRT + `1T` non-reg + NPS scaling |
+| **Phase 1** | `tm/pr1` merged (`+29.4` STC); remaining: TM tuning, fractional LMR, hardcoded tables -> `tune.h`, `full3` SPSA | Low–Medium | **+15 to +35 Elo** | STC (`5+0.05`) + LTC (`30+0.3`) SPRT |
+| **Phase 2** | Selective thread-local hot tables (`histtable`/`chist`/`cmtable`) + Lazy SMP diversification (revised after Round 55) | Low–Medium | **+20 to +40+ Elo** *(4T–16T)* | `Threads=4` SPRT + `1T` non-reg + NPS scaling |
 | **Phase 3** | `CP_SCALE ≈ 155`, power-2.6 loss, CUDA trainer (`bullet`), Lichess taper, Datagen v3 | Medium–High | **Unlocks from-scratch** (`+45` over R2 scratch) | From-scratch net `>=` Gen-3 at STC + LTC |
 | **Phase 4** | Pairwise SCReLU / L2-L3 head (`->16->32->1`) / 8–16 king buckets / Dual-net | High | **+40 to +120+ Elo** | `check_net.py`, `test_incremental`, paired NPS, STC + LTC SPRT |
 | **Phase 5** | Post-net SPSA (`full4`), PGO/hot-path profiling, cross-platform release | Medium | **+10 to +25 Elo** | Cross-OS determinism + `GOOB 4 vs GOOB 3` (>= 500g STC/LTC/4T) |
