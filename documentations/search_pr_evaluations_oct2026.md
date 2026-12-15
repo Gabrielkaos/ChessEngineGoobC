@@ -1213,7 +1213,22 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`7e9b04c`, baseline b
 
 ---
 
-## 63. Summary of All Merged Features on `main`
+## 63. Round 61: `increaseDepth` / `searchAgainCounter` Abort Prevention (`tm/pr4-increase-depth`) (December 15–16, 2026)
+
+Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`334b0a3`, baseline binary `tools/sprt/bin/GOOB-4-base-tm4`, `bench.py 12` `680,105` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`tm/pr4-increase-depth`** | **REVERTED** | 13,438 | 3103 - 3110 - 7225 | 49.97% | **-0.18 ± 3.08** | -2.04 (-69.4%) | **Stopped Early by User — Not Accepted & Reverted** |
+
+* **Changes (`src/defs.h`, `src/search.c`, `src/README.md`):** Added `volatile int increaseDepth` to `S_SEARCHINFO` (initialized `TRUE` in `InitSearcher()`), updated `increaseDepth = (info->ponder || elapsed <= totalTime * 0.50)` in `IterativeDeepening()`, incremented `searchAgainCounter` when `!increaseDepth`, and throttled `baseDepth = MAX(1, currentDepth - 3 * (searchAgainCounter + 1) / 4)` for root searches and aspiration fail-low resets.
+* **Correctness & Bench:** Clean `-O3` native build (`tools/sprt/bin/GOOB-4-tm4`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, `1T` (`217.3 ms`) and `Threads=4` (`159.1 ms`) timed UCI checks clean, and `bench.py 12 = 680,105` nodes (`262 ms`, `2,595,820` nps — 100% node-identical to baseline).
+* **Match:** `caffeinate -di tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-tm4 tools/sprt/bin/GOOB-4-base-tm4 tm4-stc 6+0.06 8`, gainer SPRT `[0.00, 3.00]` logistic, `fastchess` pentanomial, `6+0.06`, `1` thread, `32 MB` hash, `8` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`. Stopped at 13,438 games: `nElo -0.35 ± 5.87`, `LOS 45.41%`, `DrawRatio 50.19%`, `PairsRatio 0.99`, `Ptnml(0-2): [55, 1624, 3372, 1609, 59]`, `WL/DD Ratio 0.69`, `LLR -2.04 (-69.4%)`, `0` timeouts. Log: `tools/sprt/logs/tm4-stc.log`.
+* **Post-Mortem & Action:** **Stopped by user and reverted completely from `src/defs.h`, `src/search.c`, and `src/README.md` (`main` at `334b0a3`, `bench.py 12` `680,105` nodes).** Flat to slightly negative over 13,438 games (`-0.18 ± 3.08` Elo, `LLR -2.04`). Throttling `baseDepth` at `elapsed > 0.50 * totalTime` prevented completing attainable next plies in bullet and re-searched already-completed depths without net gain.
+
+---
+
+## 64. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1257,7 +1272,7 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`7e9b04c`, baseline b
 
 ---
 
-## 64. Closing Instructions for GitHub PRs
+## 65. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`
