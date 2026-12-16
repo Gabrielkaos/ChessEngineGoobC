@@ -1228,7 +1228,23 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`334b0a3`, baseline b
 
 ---
 
-## 64. Summary of All Merged Features on `main`
+## 64. Round 62: Time Management 19-Parameter SPSA Tune (`tm/pr5-spsa-tune` / `tm_spsa1`) (December 16, 2026)
+
+Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`b1b4724`, baseline binary `tools/sprt/bin/GOOB-4-base-tm5`, `bench.py 12` `680,105` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`tm/pr5-spsa-tune`** (`tm_spsa1`) | **REVERTED** | 2,924 | 683 - 708 - 1533 | 49.57% | **-2.97 ± 6.23** | -1.33 (-45.2%) | **Stopped Early by User — Not Accepted & Reverted** |
+
+* **Changes (`src/tune.h`, `src/uci.c`, `src/search.c`, `src/README.md`):** Exposed 19 TC-safe `TM...` constants (`TMOptBase`, `TMOptConstBase`, `TMOptCapRatio`, `TMMaxScaleCap`, `TMMaxRemRatio`, `TMFallingBase`, `TMFallingPrevMul`, `TMFallingIterMul`, `TMFallingMin`, `TMFallingMax`, `TMStabilityDepth`, `TMTimeRedStable`, `TMTimeRedUnstable`, `TMRedOffset`, `TMRedDiv`, `TMInstabilityMul`, `TMEffortDepth`, `TMEffortThreshold`, `TMEffortRatio`) in `src/tune.h` (keeping `log10(time)` extrapolation slopes fixed).
+* **SPSA Run (`tm_spsa1`):** `2,500` iterations × 4 games = `10,000` games at `5+0.05`, `--workers 8`, `--hash 16`, `fastchess`, updating 14 defaults (`TMOptBase 1214->1256`, `TMOptConstBase 321->319`, `TMMaxScaleCap 668->679`, `TMFallingBase 1140->1124`, `TMFallingIterMul 97->96`, `TMFallingMin 579->575`, `TMFallingMax 1675->1672`, `TMTimeRedStable 1486->1480`, `TMTimeRedUnstable 705->711`, `TMRedOffset 1454->1464`, `TMRedDiv 2159->2148`, `TMInstabilityMul 1852->1822`, `TMEffortThreshold 97000->96882`, `TMEffortRatio 654->657`).
+* **Correctness & Bench:** Clean `-O3` native and `-tune` builds (`tools/sprt/bin/GOOB-4-tm5`), TT replacement tests 7/7 passed, `perft 4 = 197,281`, and `bench.py 12 = 680,105` nodes (`295 ms`, `2,305,440` nps — 100% node-identical to baseline).
+* **Validation Match:** `caffeinate -di tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-tm5 tools/sprt/bin/GOOB-4-base-tm5 tm5-stc 6+0.06 8`, gainer SPRT `[0.00, 3.00]` logistic, `fastchess` pentanomial, `6+0.06`, `1` thread, `32 MB` hash, `8` concurrent games on 10-core Apple Silicon M5, `tools/book.epd`. Stopped at 2,924 games: `nElo -6.01 ± 12.59`, `LOS 17.48%`, `DrawRatio 54.38%`, `PairsRatio 0.94`, `Ptnml(0-2): [11, 332, 795, 319, 5]`, `WL/DD Ratio 0.80`, `LLR -1.33 (-45.2%)`, `0` timeouts. Log: `tools/sprt/logs/tm5-stc.log`.
+* **Post-Mortem & Action:** **Stopped by user and reverted completely (`src/tune.h`, `src/uci.c`, `src/search.c`, `src/README.md`, `main` at `b1b4724`, `bench.py 12` `680,105` nodes).** Over 10k SPSA games across 19 low-signal TM parameters, values drifted by only ~1–3% (noise floor) and did not improve validation Elo. Confirms that after PR 1's `+29.4` Elo fixes, GOOB's Stockfish-derived TM curve is already near its local optimum.
+
+---
+
+## 65. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1272,7 +1288,7 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`334b0a3`, baseline b
 
 ---
 
-## 65. Closing Instructions for GitHub PRs
+## 66. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`
