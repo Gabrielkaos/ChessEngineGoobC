@@ -422,6 +422,7 @@ void parseGo(char* line,S_SEARCHINFO *info,S_BOARD *pos, S_PVTABLE *table){
 
     info->timeSet     =FALSE;
     info->softTimeSet = FALSE;
+    info->softNodeSet = FALSE;
     info->analyzeMode =EngineOptions->analysisMode;
     info->UciInfinite =FALSE;
     info->mateLimit   =-1;
@@ -668,6 +669,7 @@ void InitUciDefaults(S_BOARD *pos,S_SEARCHINFO *info){
     EngineOptions->tradeAversion =0;
 	info->setOptionPonder        =FALSE;
 	info->nodeSet                =FALSE;
+	info->softNodeSet            =FALSE;
 	info->bruteForceMode         =FALSE;
 	info->multiPV                =1;
 	info->originalTimeAdjust     =-1.0;

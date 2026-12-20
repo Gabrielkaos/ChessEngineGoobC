@@ -202,10 +202,19 @@ static int is_threefold_repetition(const S_BOARD *pos) {
 }
 
 /* One node-limited search of the current position; fills bestMove/bestScore. */
-static void datagen_search(S_BOARD *pos, S_SEARCHINFO *info, int nodes_per_move) {
+static void datagen_search(S_BOARD *pos, S_SEARCHINFO *info, int nodes_per_move, int soft_nodes) {
     info->starttime = getTimeMs();
     info->nodeSet = TRUE;
-    info->nodeLimit = (U64)nodes_per_move;
+    if (soft_nodes > 0) {
+        int hard_cap = (nodes_per_move > soft_nodes) ? nodes_per_move : (soft_nodes * 20);
+        info->softNodeSet = TRUE;
+        info->softNodeLimit = (U64)soft_nodes;
+        info->nodeLimit = (U64)hard_cap;
+    } else {
+        info->softNodeSet = FALSE;
+        info->softNodeLimit = 0;
+        info->nodeLimit = (U64)nodes_per_move;
+    }
     info->depth = MAXDEPTH - 1;
     info->depthSet = FALSE;
     info->timeSet = FALSE;
@@ -246,17 +255,26 @@ static void print_usage(const char *prog) {
     printf("  --max-open-eval <N>  Search the position after the random plies; discard openings with |score| > N cp\n");
     printf("  --draw-abs           Count --draw-move from the real game move (FEN fullmove), not from the book position\n");
     printf("  --index <path>       Write a per-game CSV index (first record, records, result, reason, plies)\n");
+    printf("\nDatagen v3 (all off by default; v2 output is unchanged):\n");
+    printf("  --soft-nodes <N>     Stop at iteration boundary once nodes >= N (hard cap max(nodes, 20*N); 0 = off)\n");
+    printf("  --random-plies-max <N> Pick uniform random plies in [random-plies, N] per game (-1 = fixed)\n");
+    printf("  --subsample <P>      Keep each quiet position with probability P in (0, 1] (default: 1.0)\n");
+    printf("  --evalfile <path>    Load an external NNUE quantised.bin instead of the embedded network\n");
     printf("  --help, -h           Show this help message\n");
 }
 
 int main(int argc, char **argv) {
     const char *out_path = NULL;
     int nodes_per_move = DEFAULT_NODES;
+    int soft_nodes = 0;
     uint64_t target_positions = 0;
     uint64_t target_games = 0;
     uint64_t seed = 1;
     const char *book_path = "tools/book.epd";
     int random_plies = -1;
+    int random_plies_max = -1;
+    double subsample = 1.0;
+    const char *evalfile = NULL;
     int resign_eval = DEFAULT_RESIGN_EVAL;
     int resign_plies = DEFAULT_RESIGN_PLIES;
     int draw_eval = DEFAULT_DRAW_EVAL;
@@ -274,6 +292,8 @@ int main(int argc, char **argv) {
             out_path = argv[++i];
         } else if (!strcmp(argv[i], "--nodes") && i + 1 < argc) {
             nodes_per_move = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--soft-nodes") && i + 1 < argc) {
+            soft_nodes = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--positions") && i + 1 < argc) {
             target_positions = strtoull(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--games") && i + 1 < argc) {
@@ -284,6 +304,12 @@ int main(int argc, char **argv) {
             book_path = argv[++i];
         } else if (!strcmp(argv[i], "--random-plies") && i + 1 < argc) {
             random_plies = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--random-plies-max") && i + 1 < argc) {
+            random_plies_max = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--subsample") && i + 1 < argc) {
+            subsample = atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--evalfile") && i + 1 < argc) {
+            evalfile = argv[++i];
         } else if (!strcmp(argv[i], "--resign-eval") && i + 1 < argc) {
             resign_eval = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--resign-plies") && i + 1 < argc) {
@@ -318,6 +344,10 @@ int main(int argc, char **argv) {
     if (!out_path) {
         fprintf(stderr, "Error: --out <path> is required.\n\n");
         print_usage(argv[0]);
+        return 1;
+    }
+    if (subsample <= 0.0 || subsample > 1.0) {
+        fprintf(stderr, "Error: --subsample must be in (0.0, 1.0].\n");
         return 1;
     }
 
@@ -365,12 +395,23 @@ int main(int argc, char **argv) {
     printf("================================================================================\n");
     printf("GOOB Datagen Configuration:\n");
     printf("  Output File      : %s\n", out_path);
-    printf("  Nodes / Move     : %d\n", nodes_per_move);
+    if (soft_nodes > 0) {
+        int hard_cap = (nodes_per_move > soft_nodes) ? nodes_per_move : (soft_nodes * 20);
+        printf("  Soft Nodes / Move: %d (hard cap %d)\n", soft_nodes, hard_cap);
+    } else {
+        printf("  Nodes / Move     : %d\n", nodes_per_move);
+    }
     printf("  Target Positions : %" PRIu64 "%s\n", target_positions, target_positions ? "" : " (unlimited)");
     printf("  Target Games     : %" PRIu64 "%s\n", target_games, target_games ? "" : " (unlimited)");
     printf("  RNG Seed         : %" PRIu64 "\n", seed);
-    printf("  Opening Book     : %s (%d openings)\n", book_path, book.count);
-    printf("  Random Plies     : %d\n", random_plies);
+    printf("  Opening Book     : %s (%d openings)\n", (book_path && book_path[0]) ? book_path : "<startpos>", book.count);
+    if (random_plies_max > random_plies) {
+        printf("  Random Plies     : %d..%d\n", random_plies, random_plies_max);
+    } else {
+        printf("  Random Plies     : %d\n", random_plies);
+    }
+    printf("  Subsample        : %.3f\n", subsample);
+    if (evalfile) printf("  EvalFile         : %s\n", evalfile);
     printf("  Resign Eval      : >= %d cp for %d consecutive plies\n", resign_eval, resign_plies);
     printf("  Draw Eval        : <= %d cp for %d consecutive plies after move %d\n", draw_eval, draw_plies, draw_move);
     printf("  Max Game Ply     : %d\n", max_ply);
@@ -411,8 +452,8 @@ int main(int argc, char **argv) {
     resetContinuationTable(pos);
     InitUciDefaults(pos, info);
 
-    if (!nnue_init(NULL)) {
-        fprintf(stderr, "FATAL: Embedded NNUE network failed to load\n");
+    if (!nnue_init(evalfile)) {
+        fprintf(stderr, "FATAL: NNUE network failed to load (%s)\n", evalfile ? evalfile : "embedded");
         fclose(out_fp);
         return 1;
     }
@@ -444,8 +485,12 @@ int main(int argc, char **argv) {
         nnue_refresh_accumulator(pos);
 
         /* Play initial random legal plies for diversity */
+        int game_rand_plies = random_plies;
+        if (random_plies_max > random_plies) {
+            game_rand_plies = random_plies + (int)(next_rand() % (uint64_t)(random_plies_max - random_plies + 1));
+        }
         bool opening_ok = true;
-        for (int r = 0; r < random_plies; r++) {
+        for (int r = 0; r < game_rand_plies; r++) {
             S_MOVELIST ml[1];
             GenerateAllMoves(pos, ml);
             int legal_moves[MAXPOSMOVES];
@@ -470,7 +515,7 @@ int main(int argc, char **argv) {
         /* v2: reject openings that are already decided (F2). The check search
          * runs on the cleared tables, which the game then starts from. */
         if (max_open_eval >= 0) {
-            datagen_search(pos, info, nodes_per_move);
+            datagen_search(pos, info, nodes_per_move, soft_nodes);
             int s = info->bestScore;
             clearPvTable(pvTable);
             resetContinuationTable(pos);
@@ -530,7 +575,7 @@ int main(int argc, char **argv) {
             }
 
             /* Perform node-limited search */
-            datagen_search(pos, info, nodes_per_move);
+            datagen_search(pos, info, nodes_per_move, soft_nodes);
 
             int bestMove = info->bestMove;
             int score = info->bestScore;
@@ -573,19 +618,26 @@ int main(int argc, char **argv) {
             if (!fifty_ok && !in_check && !tactical && !gives_check) fifty_skipped++;
 
             if (!in_check && !tactical && !gives_check && fifty_ok && game_records < MAX_GAME_BUFFER) {
-                BinaryRecord *rec = &game_buffer[game_records++];
-                for (int sq = 0; sq < 64; sq++) {
-                    rec->board[sq] = piece_to_record_code(pos->pieces[sq]);
+                bool keep_sample = true;
+                if (subsample < 1.0) {
+                    double u = (double)(next_rand() >> 11) * (1.0 / 9007199254740992.0);
+                    keep_sample = (u < subsample);
                 }
-                rec->stm = (uint8_t)pos->side;
+                if (keep_sample) {
+                    BinaryRecord *rec = &game_buffer[game_records++];
+                    for (int sq = 0; sq < 64; sq++) {
+                        rec->board[sq] = piece_to_record_code(pos->pieces[sq]);
+                    }
+                    rec->stm = (uint8_t)pos->side;
 
-                int is_mate = (abs(score) >= ISMATE);
-                int eval_cp = is_mate ? ((white_score > 0) ? 3000 : -3000) : white_score;
-                if (eval_cp > 3000) eval_cp = 3000;
-                else if (eval_cp < -3000) eval_cp = -3000;
+                    int is_mate = (abs(score) >= ISMATE);
+                    int eval_cp = is_mate ? ((white_score > 0) ? 3000 : -3000) : white_score;
+                    if (eval_cp > 3000) eval_cp = 3000;
+                    else if (eval_cp < -3000) eval_cp = -3000;
 
-                rec->eval = (int16_t)eval_cp;
-                rec->flags = (uint8_t)(is_mate & 1);
+                    rec->eval = (int16_t)eval_cp;
+                    rec->flags = (uint8_t)(is_mate & 1);
+                }
             }
 
             /* Play the move */

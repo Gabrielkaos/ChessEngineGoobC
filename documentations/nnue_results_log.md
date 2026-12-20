@@ -393,7 +393,7 @@ Unlocked from-scratch training on Apple M5 Metal GPU (`tools/nnue_project/metal_
 
 * **Run A (`goob4-p3-mix80-stc.log`):** Ptnml `[15, 138, 209, 67, 11]`, `nElo −53.89 ± 22.96`, `LOS 0.00%`; `train_loss=0.003584`, `val_gen4=0.010285 (eval 0.007687)`, `val_gen5=0.010098 (eval 0.007727)`. Setting `cp_scale=155` with 80% self-play compressed output eval magnitude well below Gen-3.
 * **Run C (`goob4-p3-full381m-stc.log`):** Ptnml `[10, 125, 265, 96, 4]`, `nElo −27.23 ± 21.53`, `LOS 0.66%`; `train_loss=0.001360`, `val_gen4=0.004935 (eval 0.003000)`, `val_gen5=0.005017 (eval 0.003129)`. Unscaled FT learning rate and minimal decay under `p=2.6` caused `ft_b_mean` to drift to `−1.411`, cutting active hidden neurons to `7.0%` (vs Gen-3's `14.6%`).
-* **Run D (`goob4-p3-reg-stc.log`):** Ptnml `[10, 150, 383, 204, 21]`, `nElo +31.06 ± 17.38`, `LOS 99.98%`; `train_loss=0.004270`, `val_gen4=0.004343 (eval 0.002597)`, `val_gen5=0.004403 (eval 0.002685)`. Adding `ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, and `p=2.0` kept weights healthy (`19.0%` active, `1` dead). `eval_audit` on `val_gen3.bin`: `ols_slope=1.0038`, `corr=0.9686`. LTC confirmation (`goob4-p3-reg-ltc.log`) was skipped after `5+0.05` passed per user instruction. `src/weights/quantised.bin` remains untouched GOOB 3 Gen-3; `GOOB-4-p3-reg` is stored at `tools/nnue_project/checkpoints/goob4_p3_full381m_reg_8B/quantised.bin` and `tools/sprt/bin/GOOB-4-p3-reg`.
+* **Run D (`goob4-p3-reg-stc.log`):** Ptnml `[10, 150, 383, 204, 21]`, `nElo +31.06 ± 17.38`, `LOS 99.98%`; `train_loss=0.004270`, `val_gen4=0.004343 (eval 0.002597)`, `val_gen5=0.004403 (eval 0.002685)`. Adding `ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, and `p=2.0` kept weights healthy (`19.0%` active, `1` dead). `eval_audit` on `val_gen3.bin`: `ols_slope=1.0038`, `corr=0.9686`. LTC confirmation (`goob4-p3-reg-ltc.log`) was skipped after `5+0.05` passed per user instruction. `GOOB-4-p3-reg` is stored at `tools/nnue_project/checkpoints/goob4_p3_full381m_reg_8B/quantised.bin` and `tools/sprt/bin/GOOB-4-p3-reg`, and was promoted to `src/weights/quantised.bin` on 2026-12-21 (see promotion section below).
 
 ---
 
@@ -421,3 +421,66 @@ Evaluated `PairwiseCReLU` (`L1 = 1536`, `K = 4`, `mirror = 1`, `GOOBNNUE` v3) tr
 `goob4-p4a-vs-p3reg-stc` Ptnml(0-2): `[27, 256, 437, 188, 10]`, nElo `−34.32 ± 15.89`. Across the PGN (`101,603` vs `101,654` moves), `NEW` averaged `15.906` plies vs `BASE` `16.299` plies (`−0.393` plies at equal `127.60ms` vs `126.27ms` move time). With `768` output products per side vs `1024` SCReLU units/side on the `381M` dataset (`val_gen3_eval` `0.002608` vs `0.002583`), the `-12.4%` NPS cost outweighed any representation gain.
 
 **Decision:** REJECTED. **`GOOB-4-p3-reg`** remains the accepted baseline net while proceeding to Datagen v3 (`data_gen6/`) and Phase 4C (`K=8`).
+
+---
+
+## GOOB 4 Phase 3.4: Datagen v3 (`data_gen6`, 50M) & Run E (`goob4_p3_g6_k4_8B`) (2026-12-19 to 2026-12-20)
+
+Generated `50,076,563` balanced self-play records (`568,834` games, `3.171 GiB`, `bad_align=0`, `bad_rec=0`) into `tools/nnue_project/data_gen6/` using Datagen v3 (`--soft-nodes 5000 --book "" --random-plies 8 --random-plies-max 9 --max-open-eval 250 --max-fifty 80 --draw-abs`, `GOOB-4-p3-reg`), achieving **`28.32% W / 44.09% D / 27.59% B`** (`mean=+4.44 cp` on a `499,998`-record sample, `mean|eval|=288.20 cp`, `mate_frac=0.064%`).
+
+* **Holdout & Mix:** `tools/nnue_project/data_goob4/val_gen6.bin` (`49,720` records) and `tools/nnue_project/data_goob4/full_li231m_sp200m_g6.bin` (`431,245,421` records: `231.7M` Lichess + `149.6M` v2 SP + `50.0M` balanced v3 SP; `excluded=298,027`, `mate_skipped=229,312`, `invalid=0`).
+* **Run E (`goob4_p3_g6_k4_8B`):** Identical `(768x4 -> 1024)x2 -> 1x8` SCReLU architecture and Run D recipe (`8,000.00M` samples, `488,281` steps, `2h 37m 15s`, avg `847,904 pos/s`).
+* **Final Validation MSE (`step 488,281`):** `train_loss=0.004327`, `val.bin=0.003852`, `val_gen3=0.003975 (eval 0.002649)`, `val_gen4=0.004267 (eval 0.002591)`, `val_gen5=0.004259 (eval 0.002644)`, `val_gen6=0.004479 (eval 0.002738)`.
+* **Weights & Export:** `ft_rms=0.2063`, `ft_b_mean=-0.2923`, `ft_b_rms=0.3836`, `ow_rms=0.3444`, `max|ow|=1.9800`; `clamped=0`, `max|q_out_w|=127` (`<= 128`), `acc_bound=[-15541, 8213]`.
+* **`eval_audit` (`--max 200000`):** `val.bin` `ols_slope=0.8285` (`corr=0.8594`), `val_gen3` `1.0336` (`0.9671`), `val_gen4` `0.9525` (`0.9710`), `val_gen5` `0.9329` (`0.9705`), `val_gen6` `0.8442` (`0.9568`, `mae=79.77` vs `p3-reg`'s `0.8056`, `0.9540`, `84.70`).
+* **Correctness:** `test` (`7/7`), `perft 4` (`197,281`), `eval` symmetry (`23 == 23 == 23`), `test_incremental` (`14/14`, 2,991 plies), `bench.py 12 = 763,048` nodes (`2,705,843` nps).
+
+| Run | TC | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-g6-k4-vs-p3reg-stc` (`[0, 3]`, `book_test.epd`) | `5+0.05`, 1T, 32 MB | 19,680 | 5,030 - 4,910 - 9,740 | 50.30% | **+2.12 ± 2.66** | LLR +1.00, LOS 94.05% | **Rejected** (stopped inconclusive) |
+
+`goob4-g6-k4-vs-p3reg-stc` Ptnml(0-2): `[149, 2312, 4792, 2444, 143]`, `nElo +3.86 ± 4.85`. Adding `50M` balanced v3 data (`11.6%` of the `431M` pool) produced a small, inconclusive gain (`+2.12 ± 2.66` Elo at `19,680` games) and was stopped/rejected per user instruction. **`GOOB-4-p3-reg`** remains the accepted baseline net.
+
+---
+
+## GOOB 4 Phase 4C: 8 Factorized King Buckets (`goob4_p4c_g6_k8_8B`, `K = 8`, `L1 = 1024`) (2026-12-20)
+
+Evaluated `(768x8 -> 1024)x2 -> 1x8` SCReLU (`K = 8`, `mirror = 1`) trained from scratch on the Apple M5 Metal GPU (`tools/nnue_project/metal_trainer/`) using the `431.2M` dataset mix and exact Run D recipe, tested against the accepted **`GOOB-4-p3-reg`** (`K = 4` SCReLU) baseline.
+
+* **Run:** `tools/nnue_project/checkpoints/goob4_p4c_g6_k8_8B`
+* **Dataset:** `tools/nnue_project/data_goob4/full_li231m_sp200m_g6.bin` (`431,245,421` records: `231.7M` Lichess + `149.6M` v2 SP + `50.0M` balanced v3 SP)
+* **Recipe:** `king_buckets=8`, `batch_size=16384`, `total_samples=8,000,000,000` (`488,281` steps, `2h 39m 40s`, avg `835,076 pos/s`), `lr=1e-3 -> 1e-5` (1% warmup + cosine), `ft_lr_scale=0.5`, `weight_decay=0.005`, `bucket_decay=0.015`, `clip=1.98`, `cp_scale=base_cp_scale=engine_scale=400.0`, `wdl_lambda=0.85`, `loss_power=2.0`, `seed=42`.
+* **Final Validation MSE (`step 488,281`):** `train_loss=0.004138`, `val.bin=0.003795`, `val_gen3=0.003916 (eval 0.002657)`, `val_gen4=0.004177 (eval 0.002593)`, `val_gen5=0.004191 (eval 0.002657)`, `val_gen6=0.004374 (eval 0.002702)`.
+* **Weights & Export:** `ft_rms=0.2027`, `ft_b_mean=-0.3048`, `ft_b_rms=0.3848`, `ow_rms=0.3400`, `max|ow|=1.9800`; `quantised.bin` (`12,617,792` bytes) `clamped=0`, `max|q_out_w|=127` (`<= 128`), `acc_bound=[-15568, 8835]`.
+* **`eval_audit` (`--max 200000`):**
+  * `data/val.bin`: `mean|rec|=131.62`, `mean|nnue|=131.24`, `ratio=0.9971`, `ols_slope=0.8304`, `corr=0.8609`, `mae=69.36`
+  * `r2/val_gen3.bin`: `mean|rec|=369.59`, `mean|nnue|=393.68`, `ratio=1.0652`, `ols_slope=1.0364`, `corr=0.9674`, `mae=93.85`
+  * `r2/val_gen4.bin`: `mean|rec|=371.99`, `mean|nnue|=368.33`, `ratio=0.9902`, `ols_slope=0.9554`, `corr=0.9712`, `mae=85.16`
+  * `r2/val_gen5.bin`: `mean|rec|=368.75`, `mean|nnue|=360.41`, `ratio=0.9774`, `ols_slope=0.9357`, `corr=0.9706`, `mae=85.24`
+  * `data_goob4/val_gen6.bin`: `mean|rec|=260.98`, `mean|nnue|=244.54`, `ratio=0.9370`, `ols_slope=0.8482`, `corr=0.9573`, `mae=79.10`
+* **Correctness & NPS:** `test` (`7/7`), `perft 4` (`197,281`), `eval` symmetry (`15==15==15`, `403==403==403`), `test_incremental` (`K=8`, `14/14`, 2,991 random plies), and pure-Python `K=8` quantized forward check (`4/4` exact: `15`, `-225`, `1048`, `2` covering buckets `0,1,2,5,7`) all passed. Paired `bench.py 12` (5 alternating pairs): `GOOB-4-g6-k8` mean `2,768,633` / median `2,753,266` nps (`600,212` nodes) vs `GOOB-4-p3-reg` mean `2,803,973` / median `2,808,615` nps (`671,259` nodes); ratio mean `0.9874` (`-1.26%`), median `0.9803` (`-1.97%`).
+
+| Run | TC | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-g6-k8-vs-p3reg-stc` (`[0, 3]`, `book_test.epd`, `ROUNDS=2500`) | `5+0.05`, 1T, 32 MB | 5,000 | 1,251 - 1,303 - 2,446 | 49.48% | **−3.61 ± 5.24** | LLR −2.15, LOS 8.83% | **Rejected** (5,000g cap) |
+
+`goob4-g6-k8-vs-p3reg-stc` Ptnml(0-2): `[49, 590, 1255, 576, 30]`, `nElo −6.64 ± 9.63`, `DrawRatio 50.20%`, `PairsRatio 0.95`, `WL/DD Ratio 0.96`, `LLR -2.15 (-73.0%)`, elapsed `02:00:49` (resumed once from game `958`). Despite lower validation MSE across every holdout (`val_gen6=0.004374` vs Run E's `0.004479`) and only `-1.3%` mean NPS cost, `K=8` failed to beat `K=4` on the `431M` mostly-Lichess/v2 pool (consistent with Round 2 Phase 7 `K=8`, `−6.75 ± 5.66` Elo).
+
+**Decision:** REJECTED. **`GOOB-4-p3-reg`** remains the accepted baseline net.
+
+---
+
+## GOOB 4 Phase 3.3 Net Promotion (2026-12-21)
+
+Promoted **`GOOB-4-p3-reg`** (`+17.20 ± 9.64` Elo over GOOB 3 Gen-3 at `5+0.05`, `1,536` games, `LLR +2.98`, `LOS 99.98%`) into production after Phases 3.4 (Run E), 4A, and 4C all failed to surpass it:
+
+* **Promoted:** `src/weights/quantised.bin` is now `tools/nnue_project/checkpoints/goob4_p3_full381m_reg_8B/quantised.bin` (`6,326,336` bytes, sha256 `ea94179289f76eb83973bdaee8f6b1b81675ac71ba0695c5515cc19da99842f4`). The checkpoint copy remains untouched.
+* **Backup:** Previous GOOB 3 Gen-3 production net (`exp_r2_gen3/A`, `6,326,336` bytes, sha256 `7f18a0fbfca4b50108a190fc0c40c86c78df513ceffb378c122a2ef4781a5526`) is preserved read-only as `src/weights/quantised_goob3_gen3_old.bin`.
+* **Verification:** Rebuilt clean defaults (`make -C src clean && make -C src native -j8 && make -C src datagen -j8`) and `tools/test_incremental`. Passed:
+  * `tools/sprt/bench.py src/bin/mac/GOOB-4-BETA-native 12`: `671,259` nodes (exact match to `tools/sprt/bin/GOOB-4-p3-reg`).
+  * Built-in `bench 12` (30 positions): `1,403,557` nodes (exact match to `tools/sprt/bin/GOOB-4-p3-reg`).
+  * `test`: `7/7` TT bucket replacement tests passed.
+  * `perft 4`: `197,281` nodes.
+  * `eval` symmetry: `Eval:23`, `Eval Mirrored:23`, `Eval H-Mirrored:23`.
+  * `tools/test_incremental`: `14/14` tests passed (`50` random games, `2,991` plies, `0` mismatches).
+  * `tools/datagen --help`: verified Datagen v2/v3 CLI flags present.

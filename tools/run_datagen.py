@@ -109,6 +109,16 @@ def parse_args():
                         help="v2: count the draw-adjudication move from the FEN fullmove number, not the book position.")
     parser.add_argument("--index", action="store_true",
                         help="v2: write a per-game CSV index (<prefix><w>_<time>.csv) next to each worker's .bin.")
+    parser.add_argument("--random-plies", type=int, default=-1,
+                        help="v3: random legal plies at start (-1 = auto: 4 for book, 8 for startpos).")
+    parser.add_argument("--random-plies-max", type=int, default=-1,
+                        help="v3: upper bound for uniform random plies per game (-1 = fixed).")
+    parser.add_argument("--soft-nodes", type=int, default=0,
+                        help="v3: soft node limit stopping at iteration boundary (0 = off).")
+    parser.add_argument("--subsample", type=float, default=1.0,
+                        help="v3: probability of keeping each quiet position (default: 1.0).")
+    parser.add_argument("--evalfile", type=str, default=None,
+                        help="v3: external NNUE quantised.bin path for datagen.")
     return parser.parse_args()
 
 
@@ -138,7 +148,13 @@ def main():
     print("GOOB Multi-Process Datagen Runner:")
     print(f"  Executable       : {datagen_bin}")
     print(f"  Workers          : {args.workers}")
-    print(f"  Nodes / Move     : {args.nodes}")
+    if args.soft_nodes > 0:
+        print(f"  Soft Nodes / Move: {args.soft_nodes} (hard cap max(nodes, 20x))")
+    else:
+        print(f"  Nodes / Move     : {args.nodes}")
+    print(f"  Opening Book     : {args.book if args.book else '<startpos>'}")
+    if args.evalfile:
+        print(f"  EvalFile         : {args.evalfile}")
     print(f"  Total Positions  : {args.positions:,}" if args.positions else "  Total Positions  : Unlimited")
     print(f"  Total Games      : {args.games:,}" if args.games else "  Total Games      : Unlimited")
     print(f"  Output Directory : {out_dir}")
@@ -185,6 +201,16 @@ def main():
             cmd.append("--draw-abs")
         if args.index:
             cmd.extend(["--index", out_file[:-4] + ".csv"])
+        if args.random_plies >= 0:
+            cmd.extend(["--random-plies", str(args.random_plies)])
+        if args.random_plies_max >= 0:
+            cmd.extend(["--random-plies-max", str(args.random_plies_max)])
+        if args.soft_nodes > 0:
+            cmd.extend(["--soft-nodes", str(args.soft_nodes)])
+        if args.subsample < 1.0:
+            cmd.extend(["--subsample", str(args.subsample)])
+        if args.evalfile:
+            cmd.extend(["--evalfile", args.evalfile])
         if pos_per_worker > 0:
             cmd.extend(["--positions", str(pos_per_worker)])
         if games_per_worker > 0:

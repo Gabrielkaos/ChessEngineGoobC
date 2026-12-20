@@ -97,6 +97,18 @@ int nnue_eval(S_BOARD *pos);
 /* True after successful nnue_init */
 extern int nnue_loaded;
 
+#if NNUE_KING_BUCKETS == 8
+static const uint8_t NNUE_KingBucket[64] = {
+    0, 0, 1, 1, 1, 1, 0, 0,
+    2, 2, 3, 3, 3, 3, 2, 2,
+    4, 4, 4, 4, 4, 4, 4, 4,
+    5, 5, 5, 5, 5, 5, 5, 5,
+    6, 6, 6, 6, 6, 6, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 6,
+    7, 7, 7, 7, 7, 7, 7, 7,
+    7, 7, 7, 7, 7, 7, 7, 7,
+};
+#elif NNUE_KING_BUCKETS == 4
 static const uint8_t NNUE_KingBucket[64] = {
     0, 0, 1, 1, 1, 1, 0, 0,
     2, 2, 2, 2, 2, 2, 2, 2,
@@ -107,6 +119,9 @@ static const uint8_t NNUE_KingBucket[64] = {
     3, 3, 3, 3, 3, 3, 3, 3,
     3, 3, 3, 3, 3, 3, 3, 3,
 };
+#elif NNUE_KING_BUCKETS != 1
+#error "Unsupported NNUE_KING_BUCKETS (expected 1, 4, or 8)"
+#endif
 
 static inline uint8_t nnue_sq_flip(int sq) {
 #if NNUE_MIRROR
@@ -222,7 +237,18 @@ static inline int cpu_supports_avx2(void) {
 
 /* ── Network Architecture Constants ─────────────────────────────────────── */
 #define NNUE_INPUT_SIZE        768
+#ifndef NNUE_HIDDEN_SIZE
 #define NNUE_HIDDEN_SIZE       1024
+#endif
+#ifndef NNUE_PAIRWISE
+#define NNUE_PAIRWISE          0
+#endif
+#if NNUE_PAIRWISE
+#define NNUE_HALF_HIDDEN       (NNUE_HIDDEN_SIZE / 2)
+#define NNUE_OUT_DIM           NNUE_HIDDEN_SIZE
+#else
+#define NNUE_OUT_DIM           (NNUE_HIDDEN_SIZE * 2)
+#endif
 #define NNUE_OUTPUT_BUCKETS    8
 #define NNUE_SCALE             400
 #define NNUE_QA                255
@@ -238,24 +264,24 @@ static inline int cpu_supports_avx2(void) {
 
 #define NNUE_FT_SIZE           (NNUE_KING_BUCKETS * NNUE_INPUT_SIZE)
 
-/* The fast SCReLU kernel computes (w * v) in int16 before the madd, with
+/* The fast SCReLU/Pairwise kernel computes (w * v) in int16 before the madd, with
  * v in [0, QA]. That product only fits if |w| <= 128 (128 * 255 = 32640),
  * i.e. |float weight| <= ~2.0. Nets trained without weight clipping can
  * exceed this; they are detected at load time and use the exact kernel. */
 #define NNUE_FAST_OUT_W_LIMIT  128
 
-/* Trailing bytes bullet / GOOBNNUE v2 appends to pad the file to a multiple of 64. */
+/* Trailing bytes bullet / GOOBNNUE v2/v3 appends to pad the file to a multiple of 64. */
 #define NNUE_BULLET_PADDING    48
 
 #define NNUE_TOTAL_SHORTS      (NNUE_FT_SIZE * NNUE_HIDDEN_SIZE + \
                                 NNUE_HIDDEN_SIZE + \
-                                NNUE_OUTPUT_BUCKETS * (NNUE_HIDDEN_SIZE * 2) + \
+                                NNUE_OUTPUT_BUCKETS * NNUE_OUT_DIM + \
                                 NNUE_OUTPUT_BUCKETS)
 
 typedef struct {
     ALIGN64 int16_t ft_w[NNUE_FT_SIZE * NNUE_HIDDEN_SIZE];
     ALIGN64 int16_t ft_b[NNUE_HIDDEN_SIZE];
-    ALIGN64 int16_t out_w[NNUE_OUTPUT_BUCKETS][NNUE_HIDDEN_SIZE * 2];
+    ALIGN64 int16_t out_w[NNUE_OUTPUT_BUCKETS][NNUE_OUT_DIM];
     ALIGN64 int16_t out_b[NNUE_OUTPUT_BUCKETS];
 } NNUE_Weights;
 
@@ -314,7 +340,7 @@ static inline size_t nnue_feature_index(int us, int piece, int sq, int flip, int
 }
 
 static inline const int16_t *nnue_ft_row(int us, int piece, int sq, int flip, int bucket) {
-    return g_weights->ft_w + (nnue_feature_index(us, piece, sq, flip, bucket) << 10);
+    return g_weights->ft_w + nnue_feature_index(us, piece, sq, flip, bucket) * (size_t)NNUE_HIDDEN_SIZE;
 }
 
 /* Shared integer tail of the forward pass (identical for every kernel). */
@@ -436,6 +462,205 @@ static inline void nnue_acc_1add_2sub_avx512(int16_t *NNUE_RESTRICT curr,
     }
 }
 
+#if NNUE_PAIRWISE
+NNUE_AVX512_FN
+static inline int32_t nnue_acc_1add_1sub_forward_avx512(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub_them,
+    int bucket) {
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i qa = _mm512_set1_epi16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    __m512i sum0 = zero, sum1 = zero, sum2 = zero, sum3 = zero;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 64) {
+        __m512i l0 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + i)),
+                                                       _mm512_load_si512((const void *)(add_us + i))),
+                                      _mm512_load_si512((const void *)(sub_us + i)));
+        __m512i l1 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + i + 32)),
+                                                       _mm512_load_si512((const void *)(add_us + i + 32))),
+                                      _mm512_load_si512((const void *)(sub_us + i + 32)));
+        __m512i h0 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + NNUE_HALF_HIDDEN + i)),
+                                                       _mm512_load_si512((const void *)(add_us + NNUE_HALF_HIDDEN + i))),
+                                      _mm512_load_si512((const void *)(sub_us + NNUE_HALF_HIDDEN + i)));
+        __m512i h1 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + NNUE_HALF_HIDDEN + i + 32)),
+                                                       _mm512_load_si512((const void *)(add_us + NNUE_HALF_HIDDEN + i + 32))),
+                                      _mm512_load_si512((const void *)(sub_us + NNUE_HALF_HIDDEN + i + 32)));
+        _mm512_store_si512((void *)(curr_us + i), l0);
+        _mm512_store_si512((void *)(curr_us + i + 32), l1);
+        _mm512_store_si512((void *)(curr_us + NNUE_HALF_HIDDEN + i), h0);
+        _mm512_store_si512((void *)(curr_us + NNUE_HALF_HIDDEN + i + 32), h1);
+        l0 = _mm512_min_epi16(_mm512_max_epi16(l0, zero), qa);
+        l1 = _mm512_min_epi16(_mm512_max_epi16(l1, zero), qa);
+        h0 = _mm512_min_epi16(_mm512_max_epi16(h0, zero), qa);
+        h1 = _mm512_min_epi16(_mm512_max_epi16(h1, zero), qa);
+        sum0 = _mm512_add_epi32(sum0, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_us + i)), l0), h0));
+        sum1 = _mm512_add_epi32(sum1, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_us + i + 32)), l1), h1));
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 64) {
+        __m512i l0 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + i)),
+                                                       _mm512_load_si512((const void *)(add_them + i))),
+                                      _mm512_load_si512((const void *)(sub_them + i)));
+        __m512i l1 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + i + 32)),
+                                                       _mm512_load_si512((const void *)(add_them + i + 32))),
+                                      _mm512_load_si512((const void *)(sub_them + i + 32)));
+        __m512i h0 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + NNUE_HALF_HIDDEN + i)),
+                                                       _mm512_load_si512((const void *)(add_them + NNUE_HALF_HIDDEN + i))),
+                                      _mm512_load_si512((const void *)(sub_them + NNUE_HALF_HIDDEN + i)));
+        __m512i h1 = _mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + NNUE_HALF_HIDDEN + i + 32)),
+                                                       _mm512_load_si512((const void *)(add_them + NNUE_HALF_HIDDEN + i + 32))),
+                                      _mm512_load_si512((const void *)(sub_them + NNUE_HALF_HIDDEN + i + 32)));
+        _mm512_store_si512((void *)(curr_them + i), l0);
+        _mm512_store_si512((void *)(curr_them + i + 32), l1);
+        _mm512_store_si512((void *)(curr_them + NNUE_HALF_HIDDEN + i), h0);
+        _mm512_store_si512((void *)(curr_them + NNUE_HALF_HIDDEN + i + 32), h1);
+        l0 = _mm512_min_epi16(_mm512_max_epi16(l0, zero), qa);
+        l1 = _mm512_min_epi16(_mm512_max_epi16(l1, zero), qa);
+        h0 = _mm512_min_epi16(_mm512_max_epi16(h0, zero), qa);
+        h1 = _mm512_min_epi16(_mm512_max_epi16(h1, zero), qa);
+        sum2 = _mm512_add_epi32(sum2, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_them + i)), l0), h0));
+        sum3 = _mm512_add_epi32(sum3, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_them + i + 32)), l1), h1));
+    }
+    __m512i total = _mm512_add_epi32(_mm512_add_epi32(sum0, sum1),
+                                     _mm512_add_epi32(sum2, sum3));
+    return nnue_finish(_mm512_reduce_add_epi32(total), bucket);
+}
+
+NNUE_AVX512_FN
+static inline int32_t nnue_acc_1add_2sub_forward_avx512(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub0_us, const int16_t *NNUE_RESTRICT sub1_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub0_them, const int16_t *NNUE_RESTRICT sub1_them,
+    int bucket) {
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i qa = _mm512_set1_epi16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    __m512i sum0 = zero, sum1 = zero, sum2 = zero, sum3 = zero;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 64) {
+        __m512i l0 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + i)),
+                                                                        _mm512_load_si512((const void *)(add_us + i))),
+                                                       _mm512_load_si512((const void *)(sub0_us + i))),
+                                      _mm512_load_si512((const void *)(sub1_us + i)));
+        __m512i l1 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + i + 32)),
+                                                                        _mm512_load_si512((const void *)(add_us + i + 32))),
+                                                       _mm512_load_si512((const void *)(sub0_us + i + 32))),
+                                      _mm512_load_si512((const void *)(sub1_us + i + 32)));
+        __m512i h0 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + NNUE_HALF_HIDDEN + i)),
+                                                                        _mm512_load_si512((const void *)(add_us + NNUE_HALF_HIDDEN + i))),
+                                                       _mm512_load_si512((const void *)(sub0_us + NNUE_HALF_HIDDEN + i))),
+                                      _mm512_load_si512((const void *)(sub1_us + NNUE_HALF_HIDDEN + i)));
+        __m512i h1 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_us + NNUE_HALF_HIDDEN + i + 32)),
+                                                                        _mm512_load_si512((const void *)(add_us + NNUE_HALF_HIDDEN + i + 32))),
+                                                       _mm512_load_si512((const void *)(sub0_us + NNUE_HALF_HIDDEN + i + 32))),
+                                      _mm512_load_si512((const void *)(sub1_us + NNUE_HALF_HIDDEN + i + 32)));
+        _mm512_store_si512((void *)(curr_us + i), l0);
+        _mm512_store_si512((void *)(curr_us + i + 32), l1);
+        _mm512_store_si512((void *)(curr_us + NNUE_HALF_HIDDEN + i), h0);
+        _mm512_store_si512((void *)(curr_us + NNUE_HALF_HIDDEN + i + 32), h1);
+        l0 = _mm512_min_epi16(_mm512_max_epi16(l0, zero), qa);
+        l1 = _mm512_min_epi16(_mm512_max_epi16(l1, zero), qa);
+        h0 = _mm512_min_epi16(_mm512_max_epi16(h0, zero), qa);
+        h1 = _mm512_min_epi16(_mm512_max_epi16(h1, zero), qa);
+        sum0 = _mm512_add_epi32(sum0, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_us + i)), l0), h0));
+        sum1 = _mm512_add_epi32(sum1, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_us + i + 32)), l1), h1));
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 64) {
+        __m512i l0 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + i)),
+                                                                        _mm512_load_si512((const void *)(add_them + i))),
+                                                       _mm512_load_si512((const void *)(sub0_them + i))),
+                                      _mm512_load_si512((const void *)(sub1_them + i)));
+        __m512i l1 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + i + 32)),
+                                                                        _mm512_load_si512((const void *)(add_them + i + 32))),
+                                                       _mm512_load_si512((const void *)(sub0_them + i + 32))),
+                                      _mm512_load_si512((const void *)(sub1_them + i + 32)));
+        __m512i h0 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + NNUE_HALF_HIDDEN + i)),
+                                                                        _mm512_load_si512((const void *)(add_them + NNUE_HALF_HIDDEN + i))),
+                                                       _mm512_load_si512((const void *)(sub0_them + NNUE_HALF_HIDDEN + i))),
+                                      _mm512_load_si512((const void *)(sub1_them + NNUE_HALF_HIDDEN + i)));
+        __m512i h1 = _mm512_sub_epi16(_mm512_sub_epi16(_mm512_add_epi16(_mm512_load_si512((const void *)(prev_them + NNUE_HALF_HIDDEN + i + 32)),
+                                                                        _mm512_load_si512((const void *)(add_them + NNUE_HALF_HIDDEN + i + 32))),
+                                                       _mm512_load_si512((const void *)(sub0_them + NNUE_HALF_HIDDEN + i + 32))),
+                                      _mm512_load_si512((const void *)(sub1_them + NNUE_HALF_HIDDEN + i + 32)));
+        _mm512_store_si512((void *)(curr_them + i), l0);
+        _mm512_store_si512((void *)(curr_them + i + 32), l1);
+        _mm512_store_si512((void *)(curr_them + NNUE_HALF_HIDDEN + i), h0);
+        _mm512_store_si512((void *)(curr_them + NNUE_HALF_HIDDEN + i + 32), h1);
+        l0 = _mm512_min_epi16(_mm512_max_epi16(l0, zero), qa);
+        l1 = _mm512_min_epi16(_mm512_max_epi16(l1, zero), qa);
+        h0 = _mm512_min_epi16(_mm512_max_epi16(h0, zero), qa);
+        h1 = _mm512_min_epi16(_mm512_max_epi16(h1, zero), qa);
+        sum2 = _mm512_add_epi32(sum2, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_them + i)), l0), h0));
+        sum3 = _mm512_add_epi32(sum3, _mm512_madd_epi16(_mm512_mullo_epi16(_mm512_load_si512((const void *)(w_them + i + 32)), l1), h1));
+    }
+    __m512i total = _mm512_add_epi32(_mm512_add_epi32(sum0, sum1),
+                                     _mm512_add_epi32(sum2, sum3));
+    return nnue_finish(_mm512_reduce_add_epi32(total), bucket);
+}
+
+NNUE_AVX512_FN
+static inline int32_t nnue_forward_avx512(const int16_t *NNUE_RESTRICT us,
+                                          const int16_t *NNUE_RESTRICT them, int bucket) {
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i qa = _mm512_set1_epi16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    __m512i sum0 = zero, sum1 = zero, sum2 = zero, sum3 = zero;
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 64) {
+        __m512i ul0 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(us + i)), zero), qa);
+        __m512i ul1 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(us + i + 32)), zero), qa);
+        __m512i uh0 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(us + NNUE_HALF_HIDDEN + i)), zero), qa);
+        __m512i uh1 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(us + NNUE_HALF_HIDDEN + i + 32)), zero), qa);
+
+        __m512i tl0 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(them + i)), zero), qa);
+        __m512i tl1 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(them + i + 32)), zero), qa);
+        __m512i th0 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(them + NNUE_HALF_HIDDEN + i)), zero), qa);
+        __m512i th1 = _mm512_min_epi16(_mm512_max_epi16(_mm512_load_si512((const void *)(them + NNUE_HALF_HIDDEN + i + 32)), zero), qa);
+
+        __m512i wu0 = _mm512_load_si512((const void *)(w_us + i));
+        __m512i wu1 = _mm512_load_si512((const void *)(w_us + i + 32));
+        __m512i wt0 = _mm512_load_si512((const void *)(w_them + i));
+        __m512i wt1 = _mm512_load_si512((const void *)(w_them + i + 32));
+
+        sum0 = _mm512_add_epi32(sum0, _mm512_madd_epi16(_mm512_mullo_epi16(wu0, ul0), uh0));
+        sum1 = _mm512_add_epi32(sum1, _mm512_madd_epi16(_mm512_mullo_epi16(wu1, ul1), uh1));
+        sum2 = _mm512_add_epi32(sum2, _mm512_madd_epi16(_mm512_mullo_epi16(wt0, tl0), th0));
+        sum3 = _mm512_add_epi32(sum3, _mm512_madd_epi16(_mm512_mullo_epi16(wt1, tl1), th1));
+    }
+    __m512i total = _mm512_add_epi32(_mm512_add_epi32(sum0, sum1),
+                                     _mm512_add_epi32(sum2, sum3));
+    return nnue_finish(_mm512_reduce_add_epi32(total), bucket);
+}
+
+NNUE_AVX512_FN
+static inline int32_t nnue_forward_exact_avx512(const int16_t *us, const int16_t *them, int bucket) {
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i qa = _mm512_set1_epi16(NNUE_QA);
+    const int16_t *acc[2] = { us, them };
+    __m512i sum = zero;
+    for (int side = 0; side < 2; side++) {
+        const int16_t *a = acc[side];
+        const int16_t *w = g_weights->out_w[bucket] + side * NNUE_HALF_HIDDEN;
+        for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+            __m512i cl = _mm512_min_epi16(_mm512_max_epi16(_mm512_loadu_si512((const void *)(a + i)), zero), qa);
+            __m512i ch = _mm512_min_epi16(_mm512_max_epi16(_mm512_loadu_si512((const void *)(a + NNUE_HALF_HIDDEN + i)), zero), qa);
+            __m512i sq = _mm512_mullo_epi16(cl, ch);
+            __m512i wv = _mm512_loadu_si512((const void *)(w + i));
+            __m512i ws = _mm512_srai_epi16(wv, 15);
+            sum = _mm512_add_epi32(sum, _mm512_mullo_epi32(_mm512_unpacklo_epi16(sq, zero),
+                                                           _mm512_unpacklo_epi16(wv, ws)));
+            sum = _mm512_add_epi32(sum, _mm512_mullo_epi32(_mm512_unpackhi_epi16(sq, zero),
+                                                           _mm512_unpackhi_epi16(wv, ws)));
+        }
+    }
+    return nnue_finish(_mm512_reduce_add_epi32(sum), bucket);
+}
+#else
 NNUE_AVX512_FN
 static inline int32_t nnue_acc_1add_1sub_forward_avx512(
     int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
@@ -585,6 +810,7 @@ static inline int32_t nnue_forward_exact_avx512(const int16_t *us, const int16_t
     }
     return nnue_finish(_mm512_reduce_add_epi32(sum), bucket);
 }
+#endif /* NNUE_PAIRWISE */
 #endif /* NNUE_USE_AVX512 */
 
 /* ── AVX2 ────────────────────────────────────────────────────────────────── */
@@ -754,6 +980,214 @@ static inline int32_t nnue_hsum_epi32_avx2(__m256i v) {
     return _mm_cvtsi128_si32(s);
 }
 
+#if NNUE_PAIRWISE
+NNUE_AVX2_FN
+static inline int32_t nnue_acc_1add_1sub_forward_avx2(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub_them,
+    int bucket) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i qa = _mm256_set1_epi16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    __m256i sum0 = zero, sum1 = zero, sum2 = zero, sum3 = zero;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        __m256i l0 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + i)),
+                                                       _mm256_load_si256((const __m256i *)(add_us + i))),
+                                      _mm256_load_si256((const __m256i *)(sub_us + i)));
+        __m256i l1 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + i + 16)),
+                                                       _mm256_load_si256((const __m256i *)(add_us + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub_us + i + 16)));
+        __m256i h0 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + NNUE_HALF_HIDDEN + i)),
+                                                       _mm256_load_si256((const __m256i *)(add_us + NNUE_HALF_HIDDEN + i))),
+                                      _mm256_load_si256((const __m256i *)(sub_us + NNUE_HALF_HIDDEN + i)));
+        __m256i h1 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + NNUE_HALF_HIDDEN + i + 16)),
+                                                       _mm256_load_si256((const __m256i *)(add_us + NNUE_HALF_HIDDEN + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub_us + NNUE_HALF_HIDDEN + i + 16)));
+        _mm256_store_si256((__m256i *)(curr_us + i), l0);
+        _mm256_store_si256((__m256i *)(curr_us + i + 16), l1);
+        _mm256_store_si256((__m256i *)(curr_us + NNUE_HALF_HIDDEN + i), h0);
+        _mm256_store_si256((__m256i *)(curr_us + NNUE_HALF_HIDDEN + i + 16), h1);
+
+        l0 = _mm256_min_epi16(_mm256_max_epi16(l0, zero), qa);
+        l1 = _mm256_min_epi16(_mm256_max_epi16(l1, zero), qa);
+        h0 = _mm256_min_epi16(_mm256_max_epi16(h0, zero), qa);
+        h1 = _mm256_min_epi16(_mm256_max_epi16(h1, zero), qa);
+
+        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_us + i)), l0), h0));
+        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_us + i + 16)), l1), h1));
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        __m256i l0 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + i)),
+                                                       _mm256_load_si256((const __m256i *)(add_them + i))),
+                                      _mm256_load_si256((const __m256i *)(sub_them + i)));
+        __m256i l1 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + i + 16)),
+                                                       _mm256_load_si256((const __m256i *)(add_them + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub_them + i + 16)));
+        __m256i h0 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + NNUE_HALF_HIDDEN + i)),
+                                                       _mm256_load_si256((const __m256i *)(add_them + NNUE_HALF_HIDDEN + i))),
+                                      _mm256_load_si256((const __m256i *)(sub_them + NNUE_HALF_HIDDEN + i)));
+        __m256i h1 = _mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + NNUE_HALF_HIDDEN + i + 16)),
+                                                       _mm256_load_si256((const __m256i *)(add_them + NNUE_HALF_HIDDEN + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub_them + NNUE_HALF_HIDDEN + i + 16)));
+        _mm256_store_si256((__m256i *)(curr_them + i), l0);
+        _mm256_store_si256((__m256i *)(curr_them + i + 16), l1);
+        _mm256_store_si256((__m256i *)(curr_them + NNUE_HALF_HIDDEN + i), h0);
+        _mm256_store_si256((__m256i *)(curr_them + NNUE_HALF_HIDDEN + i + 16), h1);
+
+        l0 = _mm256_min_epi16(_mm256_max_epi16(l0, zero), qa);
+        l1 = _mm256_min_epi16(_mm256_max_epi16(l1, zero), qa);
+        h0 = _mm256_min_epi16(_mm256_max_epi16(h0, zero), qa);
+        h1 = _mm256_min_epi16(_mm256_max_epi16(h1, zero), qa);
+
+        sum2 = _mm256_add_epi32(sum2, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_them + i)), l0), h0));
+        sum3 = _mm256_add_epi32(sum3, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_them + i + 16)), l1), h1));
+    }
+    __m256i total = _mm256_add_epi32(_mm256_add_epi32(sum0, sum1),
+                                     _mm256_add_epi32(sum2, sum3));
+    return nnue_finish(nnue_hsum_epi32_avx2(total), bucket);
+}
+
+NNUE_AVX2_FN
+static inline int32_t nnue_acc_1add_2sub_forward_avx2(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub0_us, const int16_t *NNUE_RESTRICT sub1_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub0_them, const int16_t *NNUE_RESTRICT sub1_them,
+    int bucket) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i qa = _mm256_set1_epi16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    __m256i sum0 = zero, sum1 = zero, sum2 = zero, sum3 = zero;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        __m256i l0 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + i)),
+                                                                        _mm256_load_si256((const __m256i *)(add_us + i))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_us + i))),
+                                      _mm256_load_si256((const __m256i *)(sub1_us + i)));
+        __m256i l1 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + i + 16)),
+                                                                        _mm256_load_si256((const __m256i *)(add_us + i + 16))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_us + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub1_us + i + 16)));
+        __m256i h0 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + NNUE_HALF_HIDDEN + i)),
+                                                                        _mm256_load_si256((const __m256i *)(add_us + NNUE_HALF_HIDDEN + i))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_us + NNUE_HALF_HIDDEN + i))),
+                                      _mm256_load_si256((const __m256i *)(sub1_us + NNUE_HALF_HIDDEN + i)));
+        __m256i h1 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_us + NNUE_HALF_HIDDEN + i + 16)),
+                                                                        _mm256_load_si256((const __m256i *)(add_us + NNUE_HALF_HIDDEN + i + 16))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_us + NNUE_HALF_HIDDEN + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub1_us + NNUE_HALF_HIDDEN + i + 16)));
+        _mm256_store_si256((__m256i *)(curr_us + i), l0);
+        _mm256_store_si256((__m256i *)(curr_us + i + 16), l1);
+        _mm256_store_si256((__m256i *)(curr_us + NNUE_HALF_HIDDEN + i), h0);
+        _mm256_store_si256((__m256i *)(curr_us + NNUE_HALF_HIDDEN + i + 16), h1);
+
+        l0 = _mm256_min_epi16(_mm256_max_epi16(l0, zero), qa);
+        l1 = _mm256_min_epi16(_mm256_max_epi16(l1, zero), qa);
+        h0 = _mm256_min_epi16(_mm256_max_epi16(h0, zero), qa);
+        h1 = _mm256_min_epi16(_mm256_max_epi16(h1, zero), qa);
+
+        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_us + i)), l0), h0));
+        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_us + i + 16)), l1), h1));
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        __m256i l0 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + i)),
+                                                                        _mm256_load_si256((const __m256i *)(add_them + i))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_them + i))),
+                                      _mm256_load_si256((const __m256i *)(sub1_them + i)));
+        __m256i l1 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + i + 16)),
+                                                                        _mm256_load_si256((const __m256i *)(add_them + i + 16))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_them + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub1_them + i + 16)));
+        __m256i h0 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + NNUE_HALF_HIDDEN + i)),
+                                                                        _mm256_load_si256((const __m256i *)(add_them + NNUE_HALF_HIDDEN + i))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_them + NNUE_HALF_HIDDEN + i))),
+                                      _mm256_load_si256((const __m256i *)(sub1_them + NNUE_HALF_HIDDEN + i)));
+        __m256i h1 = _mm256_sub_epi16(_mm256_sub_epi16(_mm256_add_epi16(_mm256_load_si256((const __m256i *)(prev_them + NNUE_HALF_HIDDEN + i + 16)),
+                                                                        _mm256_load_si256((const __m256i *)(add_them + NNUE_HALF_HIDDEN + i + 16))),
+                                                       _mm256_load_si256((const __m256i *)(sub0_them + NNUE_HALF_HIDDEN + i + 16))),
+                                      _mm256_load_si256((const __m256i *)(sub1_them + NNUE_HALF_HIDDEN + i + 16)));
+        _mm256_store_si256((__m256i *)(curr_them + i), l0);
+        _mm256_store_si256((__m256i *)(curr_them + i + 16), l1);
+        _mm256_store_si256((__m256i *)(curr_them + NNUE_HALF_HIDDEN + i), h0);
+        _mm256_store_si256((__m256i *)(curr_them + NNUE_HALF_HIDDEN + i + 16), h1);
+
+        l0 = _mm256_min_epi16(_mm256_max_epi16(l0, zero), qa);
+        l1 = _mm256_min_epi16(_mm256_max_epi16(l1, zero), qa);
+        h0 = _mm256_min_epi16(_mm256_max_epi16(h0, zero), qa);
+        h1 = _mm256_min_epi16(_mm256_max_epi16(h1, zero), qa);
+
+        sum2 = _mm256_add_epi32(sum2, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_them + i)), l0), h0));
+        sum3 = _mm256_add_epi32(sum3, _mm256_madd_epi16(_mm256_mullo_epi16(_mm256_load_si256((const __m256i *)(w_them + i + 16)), l1), h1));
+    }
+    __m256i total = _mm256_add_epi32(_mm256_add_epi32(sum0, sum1),
+                                     _mm256_add_epi32(sum2, sum3));
+    return nnue_finish(nnue_hsum_epi32_avx2(total), bucket);
+}
+
+NNUE_AVX2_FN
+static inline int32_t nnue_forward_avx2(const int16_t *NNUE_RESTRICT us,
+                                        const int16_t *NNUE_RESTRICT them, int bucket) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i qa = _mm256_set1_epi16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    __m256i sum0 = zero, sum1 = zero, sum2 = zero, sum3 = zero;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        __m256i ul0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(us + i)), zero), qa);
+        __m256i ul1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(us + i + 16)), zero), qa);
+        __m256i uh0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(us + NNUE_HALF_HIDDEN + i)), zero), qa);
+        __m256i uh1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(us + NNUE_HALF_HIDDEN + i + 16)), zero), qa);
+
+        __m256i tl0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(them + i)), zero), qa);
+        __m256i tl1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(them + i + 16)), zero), qa);
+        __m256i th0 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(them + NNUE_HALF_HIDDEN + i)), zero), qa);
+        __m256i th1 = _mm256_min_epi16(_mm256_max_epi16(_mm256_load_si256((const __m256i *)(them + NNUE_HALF_HIDDEN + i + 16)), zero), qa);
+
+        __m256i wu0 = _mm256_load_si256((const __m256i *)(w_us + i));
+        __m256i wu1 = _mm256_load_si256((const __m256i *)(w_us + i + 16));
+        __m256i wt0 = _mm256_load_si256((const __m256i *)(w_them + i));
+        __m256i wt1 = _mm256_load_si256((const __m256i *)(w_them + i + 16));
+
+        sum0 = _mm256_add_epi32(sum0, _mm256_madd_epi16(_mm256_mullo_epi16(wu0, ul0), uh0));
+        sum1 = _mm256_add_epi32(sum1, _mm256_madd_epi16(_mm256_mullo_epi16(wu1, ul1), uh1));
+        sum2 = _mm256_add_epi32(sum2, _mm256_madd_epi16(_mm256_mullo_epi16(wt0, tl0), th0));
+        sum3 = _mm256_add_epi32(sum3, _mm256_madd_epi16(_mm256_mullo_epi16(wt1, tl1), th1));
+    }
+    __m256i total = _mm256_add_epi32(_mm256_add_epi32(sum0, sum1),
+                                     _mm256_add_epi32(sum2, sum3));
+    return nnue_finish(nnue_hsum_epi32_avx2(total), bucket);
+}
+
+NNUE_AVX2_FN
+static inline int32_t nnue_forward_exact_avx2(const int16_t *us, const int16_t *them, int bucket) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i qa = _mm256_set1_epi16(NNUE_QA);
+    const int16_t *acc[2] = { us, them };
+    __m256i sum = zero;
+    for (int side = 0; side < 2; side++) {
+        const int16_t *a = acc[side];
+        const int16_t *w = g_weights->out_w[bucket] + side * NNUE_HALF_HIDDEN;
+        for (int i = 0; i < NNUE_HALF_HIDDEN; i += 16) {
+            __m256i cl = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256((const __m256i *)(a + i)), zero), qa);
+            __m256i ch = _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256((const __m256i *)(a + NNUE_HALF_HIDDEN + i)), zero), qa);
+            __m256i sq = _mm256_mullo_epi16(cl, ch);
+            __m256i wv = _mm256_loadu_si256((const __m256i *)(w + i));
+            __m256i ws = _mm256_srai_epi16(wv, 15);
+            sum = _mm256_add_epi32(sum, _mm256_mullo_epi32(_mm256_unpacklo_epi16(sq, zero),
+                                                           _mm256_unpacklo_epi16(wv, ws)));
+            sum = _mm256_add_epi32(sum, _mm256_mullo_epi32(_mm256_unpackhi_epi16(sq, zero),
+                                                           _mm256_unpackhi_epi16(wv, ws)));
+        }
+    }
+    return nnue_finish(nnue_hsum_epi32_avx2(sum), bucket);
+}
+#else
 NNUE_AVX2_FN
 static inline int32_t nnue_acc_1add_1sub_forward_avx2(
     int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
@@ -962,6 +1396,7 @@ static inline int32_t nnue_forward_exact_avx2(const int16_t *us, const int16_t *
     }
     return nnue_finish(nnue_hsum_epi32_avx2(sum), bucket);
 }
+#endif /* NNUE_PAIRWISE */
 #endif /* NNUE_HAVE_AVX2_DISPATCH */
 
 /* ── NEON forward pass (ARM64) ────────────────────────────────────────────
@@ -970,6 +1405,160 @@ static inline int32_t nnue_forward_exact_avx2(const int16_t *us, const int16_t *
  * widening multiply-accumulate by v gives w * v^2 in int32. Results are
  * bit-identical to nnue_forward_scalar. */
 #if defined(NNUE_USE_NEON)
+#if NNUE_PAIRWISE
+static inline int32_t nnue_acc_1add_1sub_forward_neon(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub_them,
+    int bucket) {
+    const int16x8_t zero = vdupq_n_s16(0);
+    const int16x8_t qa = vdupq_n_s16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    int32x4_t s0 = vdupq_n_s32(0), s1 = s0, s2 = s0, s3 = s0;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 16) {
+        int16x8_t l0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i), vld1q_s16(add_us + i)), vld1q_s16(sub_us + i));
+        int16x8_t l1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 8), vld1q_s16(add_us + i + 8)), vld1q_s16(sub_us + i + 8));
+        int16x8_t h0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + NNUE_HALF_HIDDEN + i), vld1q_s16(add_us + NNUE_HALF_HIDDEN + i)), vld1q_s16(sub_us + NNUE_HALF_HIDDEN + i));
+        int16x8_t h1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + NNUE_HALF_HIDDEN + i + 8), vld1q_s16(add_us + NNUE_HALF_HIDDEN + i + 8)), vld1q_s16(sub_us + NNUE_HALF_HIDDEN + i + 8));
+        vst1q_s16(curr_us + i, l0);
+        vst1q_s16(curr_us + i + 8, l1);
+        vst1q_s16(curr_us + NNUE_HALF_HIDDEN + i, h0);
+        vst1q_s16(curr_us + NNUE_HALF_HIDDEN + i + 8, h1);
+        l0 = vminq_s16(vmaxq_s16(l0, zero), qa);
+        l1 = vminq_s16(vmaxq_s16(l1, zero), qa);
+        h0 = vminq_s16(vmaxq_s16(h0, zero), qa);
+        h1 = vminq_s16(vmaxq_s16(h1, zero), qa);
+        int16x8_t lw0 = vmulq_s16(l0, vld1q_s16(w_us + i));
+        int16x8_t lw1 = vmulq_s16(l1, vld1q_s16(w_us + i + 8));
+        s0 = vmlal_s16(s0, vget_low_s16(lw0), vget_low_s16(h0));
+        s1 = vmlal_high_s16(s1, lw0, h0);
+        s2 = vmlal_s16(s2, vget_low_s16(lw1), vget_low_s16(h1));
+        s3 = vmlal_high_s16(s3, lw1, h1);
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 16) {
+        int16x8_t l0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i), vld1q_s16(add_them + i)), vld1q_s16(sub_them + i));
+        int16x8_t l1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 8), vld1q_s16(add_them + i + 8)), vld1q_s16(sub_them + i + 8));
+        int16x8_t h0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + NNUE_HALF_HIDDEN + i), vld1q_s16(add_them + NNUE_HALF_HIDDEN + i)), vld1q_s16(sub_them + NNUE_HALF_HIDDEN + i));
+        int16x8_t h1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + NNUE_HALF_HIDDEN + i + 8), vld1q_s16(add_them + NNUE_HALF_HIDDEN + i + 8)), vld1q_s16(sub_them + NNUE_HALF_HIDDEN + i + 8));
+        vst1q_s16(curr_them + i, l0);
+        vst1q_s16(curr_them + i + 8, l1);
+        vst1q_s16(curr_them + NNUE_HALF_HIDDEN + i, h0);
+        vst1q_s16(curr_them + NNUE_HALF_HIDDEN + i + 8, h1);
+        l0 = vminq_s16(vmaxq_s16(l0, zero), qa);
+        l1 = vminq_s16(vmaxq_s16(l1, zero), qa);
+        h0 = vminq_s16(vmaxq_s16(h0, zero), qa);
+        h1 = vminq_s16(vmaxq_s16(h1, zero), qa);
+        int16x8_t lw0 = vmulq_s16(l0, vld1q_s16(w_them + i));
+        int16x8_t lw1 = vmulq_s16(l1, vld1q_s16(w_them + i + 8));
+        s0 = vmlal_s16(s0, vget_low_s16(lw0), vget_low_s16(h0));
+        s1 = vmlal_high_s16(s1, lw0, h0);
+        s2 = vmlal_s16(s2, vget_low_s16(lw1), vget_low_s16(h1));
+        s3 = vmlal_high_s16(s3, lw1, h1);
+    }
+    return nnue_finish(vaddvq_s32(vaddq_s32(vaddq_s32(s0, s1), vaddq_s32(s2, s3))), bucket);
+}
+
+static inline int32_t nnue_acc_1add_2sub_forward_neon(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub0_us, const int16_t *NNUE_RESTRICT sub1_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub0_them, const int16_t *NNUE_RESTRICT sub1_them,
+    int bucket) {
+    const int16x8_t zero = vdupq_n_s16(0);
+    const int16x8_t qa = vdupq_n_s16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    int32x4_t s0 = vdupq_n_s32(0), s1 = s0, s2 = s0, s3 = s0;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 16) {
+        int16x8_t l0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i), vld1q_s16(add_us + i)), vld1q_s16(sub0_us + i)), vld1q_s16(sub1_us + i));
+        int16x8_t l1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 8), vld1q_s16(add_us + i + 8)), vld1q_s16(sub0_us + i + 8)), vld1q_s16(sub1_us + i + 8));
+        int16x8_t h0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + NNUE_HALF_HIDDEN + i), vld1q_s16(add_us + NNUE_HALF_HIDDEN + i)), vld1q_s16(sub0_us + NNUE_HALF_HIDDEN + i)), vld1q_s16(sub1_us + NNUE_HALF_HIDDEN + i));
+        int16x8_t h1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + NNUE_HALF_HIDDEN + i + 8), vld1q_s16(add_us + NNUE_HALF_HIDDEN + i + 8)), vld1q_s16(sub0_us + NNUE_HALF_HIDDEN + i + 8)), vld1q_s16(sub1_us + NNUE_HALF_HIDDEN + i + 8));
+        vst1q_s16(curr_us + i, l0);
+        vst1q_s16(curr_us + i + 8, l1);
+        vst1q_s16(curr_us + NNUE_HALF_HIDDEN + i, h0);
+        vst1q_s16(curr_us + NNUE_HALF_HIDDEN + i + 8, h1);
+        l0 = vminq_s16(vmaxq_s16(l0, zero), qa);
+        l1 = vminq_s16(vmaxq_s16(l1, zero), qa);
+        h0 = vminq_s16(vmaxq_s16(h0, zero), qa);
+        h1 = vminq_s16(vmaxq_s16(h1, zero), qa);
+        int16x8_t lw0 = vmulq_s16(l0, vld1q_s16(w_us + i));
+        int16x8_t lw1 = vmulq_s16(l1, vld1q_s16(w_us + i + 8));
+        s0 = vmlal_s16(s0, vget_low_s16(lw0), vget_low_s16(h0));
+        s1 = vmlal_high_s16(s1, lw0, h0);
+        s2 = vmlal_s16(s2, vget_low_s16(lw1), vget_low_s16(h1));
+        s3 = vmlal_high_s16(s3, lw1, h1);
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 16) {
+        int16x8_t l0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i), vld1q_s16(add_them + i)), vld1q_s16(sub0_them + i)), vld1q_s16(sub1_them + i));
+        int16x8_t l1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 8), vld1q_s16(add_them + i + 8)), vld1q_s16(sub0_them + i + 8)), vld1q_s16(sub1_them + i + 8));
+        int16x8_t h0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + NNUE_HALF_HIDDEN + i), vld1q_s16(add_them + NNUE_HALF_HIDDEN + i)), vld1q_s16(sub0_them + NNUE_HALF_HIDDEN + i)), vld1q_s16(sub1_them + NNUE_HALF_HIDDEN + i));
+        int16x8_t h1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + NNUE_HALF_HIDDEN + i + 8), vld1q_s16(add_them + NNUE_HALF_HIDDEN + i + 8)), vld1q_s16(sub0_them + NNUE_HALF_HIDDEN + i + 8)), vld1q_s16(sub1_them + NNUE_HALF_HIDDEN + i + 8));
+        vst1q_s16(curr_them + i, l0);
+        vst1q_s16(curr_them + i + 8, l1);
+        vst1q_s16(curr_them + NNUE_HALF_HIDDEN + i, h0);
+        vst1q_s16(curr_them + NNUE_HALF_HIDDEN + i + 8, h1);
+        l0 = vminq_s16(vmaxq_s16(l0, zero), qa);
+        l1 = vminq_s16(vmaxq_s16(l1, zero), qa);
+        h0 = vminq_s16(vmaxq_s16(h0, zero), qa);
+        h1 = vminq_s16(vmaxq_s16(h1, zero), qa);
+        int16x8_t lw0 = vmulq_s16(l0, vld1q_s16(w_them + i));
+        int16x8_t lw1 = vmulq_s16(l1, vld1q_s16(w_them + i + 8));
+        s0 = vmlal_s16(s0, vget_low_s16(lw0), vget_low_s16(h0));
+        s1 = vmlal_high_s16(s1, lw0, h0);
+        s2 = vmlal_s16(s2, vget_low_s16(lw1), vget_low_s16(h1));
+        s3 = vmlal_high_s16(s3, lw1, h1);
+    }
+    return nnue_finish(vaddvq_s32(vaddq_s32(vaddq_s32(s0, s1), vaddq_s32(s2, s3))), bucket);
+}
+
+static inline int32_t nnue_forward_neon(const int16_t *NNUE_RESTRICT us,
+                                        const int16_t *NNUE_RESTRICT them, int bucket) {
+    const int16x8_t zero = vdupq_n_s16(0);
+    const int16x8_t qa = vdupq_n_s16(NNUE_QA);
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    int32x4_t s0 = vdupq_n_s32(0), s1 = s0, s2 = s0, s3 = s0;
+
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 8) {
+        int16x8_t ul = vminq_s16(vmaxq_s16(vld1q_s16(us + i), zero), qa);
+        int16x8_t uh = vminq_s16(vmaxq_s16(vld1q_s16(us + NNUE_HALF_HIDDEN + i), zero), qa);
+        int16x8_t tl = vminq_s16(vmaxq_s16(vld1q_s16(them + i), zero), qa);
+        int16x8_t th = vminq_s16(vmaxq_s16(vld1q_s16(them + NNUE_HALF_HIDDEN + i), zero), qa);
+        int16x8_t uw = vmulq_s16(ul, vld1q_s16(w_us + i));
+        int16x8_t tw = vmulq_s16(tl, vld1q_s16(w_them + i));
+        s0 = vmlal_s16(s0, vget_low_s16(uw), vget_low_s16(uh));
+        s1 = vmlal_high_s16(s1, uw, uh);
+        s2 = vmlal_s16(s2, vget_low_s16(tw), vget_low_s16(th));
+        s3 = vmlal_high_s16(s3, tw, th);
+    }
+    return nnue_finish(vaddvq_s32(vaddq_s32(vaddq_s32(s0, s1), vaddq_s32(s2, s3))), bucket);
+}
+
+static inline int32_t nnue_forward_exact_neon(const int16_t *us, const int16_t *them, int bucket) {
+    const int16x8_t zero = vdupq_n_s16(0);
+    const int16x8_t qa = vdupq_n_s16(NNUE_QA);
+    const int16_t *acc[2] = { us, them };
+    int32x4_t s0 = vdupq_n_s32(0), s1 = s0;
+    for (int side = 0; side < 2; side++) {
+        const int16_t *a = acc[side];
+        const int16_t *w = g_weights->out_w[bucket] + side * NNUE_HALF_HIDDEN;
+        for (int i = 0; i < NNUE_HALF_HIDDEN; i += 8) {
+            uint16x8_t cl = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(vld1q_s16(a + i), zero), qa));
+            uint16x8_t ch = vreinterpretq_u16_s16(vminq_s16(vmaxq_s16(vld1q_s16(a + NNUE_HALF_HIDDEN + i), zero), qa));
+            uint16x8_t sq = vmulq_u16(cl, ch);
+            int16x8_t wv = vld1q_s16(w + i);
+            s0 = vmlaq_s32(s0, vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(sq))), vmovl_s16(vget_low_s16(wv)));
+            s1 = vmlaq_s32(s1, vreinterpretq_s32_u32(vmovl_high_u16(sq)), vmovl_high_s16(wv));
+        }
+    }
+    return nnue_finish(vaddvq_s32(vaddq_s32(s0, s1)), bucket);
+}
+#else
 static inline int32_t nnue_acc_1add_1sub_forward_neon(
     int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
     const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
@@ -1105,6 +1694,7 @@ static inline int32_t nnue_forward_exact_neon(const int16_t *us, const int16_t *
     }
     return nnue_finish(vaddvq_s32(vaddq_s32(s0, s1)), bucket);
 }
+#endif /* NNUE_PAIRWISE */
 #endif /* NNUE_USE_NEON */
 
 /* ── Scalar (exact reference; compilers auto-vectorize these) ────────────── */
@@ -1162,6 +1752,78 @@ static inline int32_t screlu(int16_t v) {
     return c * c;
 }
 
+static inline int32_t crelu(int16_t v) {
+    int32_t c = v;
+    if (c < 0) c = 0;
+    else if (c > NNUE_QA) c = NNUE_QA;
+    return c;
+}
+
+#if NNUE_PAIRWISE
+static inline int32_t nnue_acc_1add_1sub_forward_scalar(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub_them,
+    int bucket) {
+    int32_t sum = 0;
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i++) {
+        int16_t lu = (int16_t)(prev_us[i] + add_us[i] - sub_us[i]);
+        int16_t hu = (int16_t)(prev_us[NNUE_HALF_HIDDEN + i] + add_us[NNUE_HALF_HIDDEN + i] - sub_us[NNUE_HALF_HIDDEN + i]);
+        curr_us[i] = lu;
+        curr_us[NNUE_HALF_HIDDEN + i] = hu;
+        sum += crelu(lu) * crelu(hu) * (int32_t)w_us[i];
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i++) {
+        int16_t lt = (int16_t)(prev_them[i] + add_them[i] - sub_them[i]);
+        int16_t ht = (int16_t)(prev_them[NNUE_HALF_HIDDEN + i] + add_them[NNUE_HALF_HIDDEN + i] - sub_them[NNUE_HALF_HIDDEN + i]);
+        curr_them[i] = lt;
+        curr_them[NNUE_HALF_HIDDEN + i] = ht;
+        sum += crelu(lt) * crelu(ht) * (int32_t)w_them[i];
+    }
+    return nnue_finish(sum, bucket);
+}
+
+static inline int32_t nnue_acc_1add_2sub_forward_scalar(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub0_us, const int16_t *NNUE_RESTRICT sub1_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub0_them, const int16_t *NNUE_RESTRICT sub1_them,
+    int bucket) {
+    int32_t sum = 0;
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i++) {
+        int16_t lu = (int16_t)(prev_us[i] + add_us[i] - sub0_us[i] - sub1_us[i]);
+        int16_t hu = (int16_t)(prev_us[NNUE_HALF_HIDDEN + i] + add_us[NNUE_HALF_HIDDEN + i] - sub0_us[NNUE_HALF_HIDDEN + i] - sub1_us[NNUE_HALF_HIDDEN + i]);
+        curr_us[i] = lu;
+        curr_us[NNUE_HALF_HIDDEN + i] = hu;
+        sum += crelu(lu) * crelu(hu) * (int32_t)w_us[i];
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i++) {
+        int16_t lt = (int16_t)(prev_them[i] + add_them[i] - sub0_them[i] - sub1_them[i]);
+        int16_t ht = (int16_t)(prev_them[NNUE_HALF_HIDDEN + i] + add_them[NNUE_HALF_HIDDEN + i] - sub0_them[NNUE_HALF_HIDDEN + i] - sub1_them[NNUE_HALF_HIDDEN + i]);
+        curr_them[i] = lt;
+        curr_them[NNUE_HALF_HIDDEN + i] = ht;
+        sum += crelu(lt) * crelu(ht) * (int32_t)w_them[i];
+    }
+    return nnue_finish(sum, bucket);
+}
+
+static inline int32_t nnue_forward_scalar(const int16_t *NNUE_RESTRICT us,
+                                          const int16_t *NNUE_RESTRICT them, int bucket) {
+    int32_t sum = 0;
+    const int16_t *NNUE_RESTRICT w_us = g_weights->out_w[bucket];
+    const int16_t *NNUE_RESTRICT w_them = g_weights->out_w[bucket] + NNUE_HALF_HIDDEN;
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i++) {
+        sum += crelu(us[i]) * crelu(us[NNUE_HALF_HIDDEN + i]) * (int32_t)w_us[i] +
+               crelu(them[i]) * crelu(them[NNUE_HALF_HIDDEN + i]) * (int32_t)w_them[i];
+    }
+    return nnue_finish(sum, bucket);
+}
+#else
 static inline int32_t nnue_acc_1add_1sub_forward_scalar(
     int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
     const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
@@ -1217,6 +1879,7 @@ static inline int32_t nnue_forward_scalar(const int16_t *NNUE_RESTRICT us,
     }
     return nnue_finish(sum, bucket);
 }
+#endif /* NNUE_PAIRWISE */
 
 #if defined(UNIVERSAL_BUILD)
 typedef void (*nnue_acc_apply_fn)(int16_t *dst, const int16_t *src,
@@ -1834,6 +2497,7 @@ static void nnue_aligned_free(void *p) {
 typedef struct {
     uint32_t version;
     uint32_t mirror;
+    uint32_t pairwise;
     uint32_t king_buckets;
     uint32_t hidden_size;
     uint32_t output_buckets;
@@ -1844,6 +2508,7 @@ static void nnue_parse_trailer(const unsigned char *buf, size_t len, NNUE_Traile
     info->tagged         = 0;
     info->version        = 1;
     info->mirror         = 0;
+    info->pairwise       = 0;
     info->king_buckets   = 1;
     info->hidden_size    = 1024;
     info->output_buckets = 8;
@@ -1853,6 +2518,7 @@ static void nnue_parse_trailer(const unsigned char *buf, size_t len, NNUE_Traile
         info->tagged         = 1;
         info->version        = fields[0];
         info->mirror         = fields[1] & 1u;
+        info->pairwise       = (info->version >= 3) ? ((fields[1] >> 1) & 1u) : 0u;
         info->king_buckets   = fields[2];
         info->hidden_size    = fields[3];
         info->output_buckets = fields[4];
@@ -1863,16 +2529,17 @@ static int nnue_validate_trailer(const unsigned char *buf, size_t len, const cha
     NNUE_TrailerInfo info;
     nnue_parse_trailer(buf, len, &info);
     if (info.mirror != (uint32_t)NNUE_MIRROR ||
+        info.pairwise != (uint32_t)NNUE_PAIRWISE ||
         info.king_buckets != (uint32_t)NNUE_KING_BUCKETS ||
         info.hidden_size != (uint32_t)NNUE_HIDDEN_SIZE ||
         info.output_buckets != (uint32_t)NNUE_OUTPUT_BUCKETS) {
         printf("info string NNUE error: architecture mismatch in '%s': "
-               "expected (mirror=%d, king_buckets=%d, hidden=%d, out_buckets=%d), "
-               "found %s (mirror=%u, king_buckets=%u, hidden=%u, out_buckets=%u)\n",
+               "expected (mirror=%d, pairwise=%d, king_buckets=%d, hidden=%d, out_buckets=%d), "
+               "found %s (mirror=%u, pairwise=%u, king_buckets=%u, hidden=%u, out_buckets=%u)\n",
                opened,
-               NNUE_MIRROR, NNUE_KING_BUCKETS, NNUE_HIDDEN_SIZE, NNUE_OUTPUT_BUCKETS,
+               NNUE_MIRROR, NNUE_PAIRWISE, NNUE_KING_BUCKETS, NNUE_HIDDEN_SIZE, NNUE_OUTPUT_BUCKETS,
                info.tagged ? "GOOBNNUE tag" : "legacy/untagged",
-               info.mirror, info.king_buckets, info.hidden_size, info.output_buckets);
+               info.mirror, info.pairwise, info.king_buckets, info.hidden_size, info.output_buckets);
         fflush(stdout);
         return 0;
     }
@@ -1896,7 +2563,7 @@ int nnue_init(const char *path) {
             size_t read = 0;
             read += fread(w->ft_w, sizeof(int16_t), NNUE_FT_SIZE * NNUE_HIDDEN_SIZE, f);
             read += fread(w->ft_b, sizeof(int16_t), NNUE_HIDDEN_SIZE, f);
-            read += fread(w->out_w, sizeof(int16_t), NNUE_OUTPUT_BUCKETS * NNUE_HIDDEN_SIZE * 2, f);
+            read += fread(w->out_w, sizeof(int16_t), NNUE_OUTPUT_BUCKETS * NNUE_OUT_DIM, f);
             read += fread(w->out_b, sizeof(int16_t), NNUE_OUTPUT_BUCKETS, f);
 
             unsigned char trailer[NNUE_BULLET_PADDING];
@@ -1953,12 +2620,12 @@ int nnue_init(const char *path) {
             fflush(stdout);
             return 0;
         }
-        memcpy(w, gEmbeddedNetData, sizeof(NNUE_Weights));
+        memcpy(w, gEmbeddedNetData, payload_bytes);
     }
 
     int max_abs_out = 0;
     for (int b = 0; b < NNUE_OUTPUT_BUCKETS; b++) {
-        for (int i = 0; i < 2 * NNUE_HIDDEN_SIZE; i++) {
+        for (int i = 0; i < NNUE_OUT_DIM; i++) {
             int v = w->out_w[b][i];
             if (v < 0) v = -v;
             if (v > max_abs_out) max_abs_out = v;
@@ -2001,8 +2668,8 @@ int nnue_init(const char *path) {
 #endif
     if (old) nnue_aligned_free(old);
 
-    printf("info string NNUE: loaded %s (mirror=%d, king_buckets=%d)\n",
-           opened, NNUE_MIRROR, NNUE_KING_BUCKETS);
+    printf("info string NNUE: loaded %s (mirror=%d, pairwise=%d, king_buckets=%d, hidden=%d)\n",
+           opened, NNUE_MIRROR, NNUE_PAIRWISE, NNUE_KING_BUCKETS, NNUE_HIDDEN_SIZE);
     if (g_out_needs_exact) {
         printf("info string NNUE: output weights reach %d (fast kernel needs <= %d); "
                "using the exact kernel. Retrain with weight clipping for full speed.\n",

@@ -241,6 +241,7 @@ typedef struct {
     int depth;
     int movestogo;
     U64 nodeLimit;
+    U64 softNodeLimit;
     int mateLimit;
     int quit;
 
@@ -248,6 +249,7 @@ typedef struct {
     int timeSet;
     int depthSet;
     int nodeSet;
+    int softNodeSet;
     int UciInfinite;
 
     //options for uci

@@ -544,6 +544,7 @@ void run_bench(S_BOARD *pos, S_SEARCHINFO *info, S_PVTABLE *table, int depth) {
         info->timeSet = FALSE;
         info->softTimeSet = FALSE;
         info->nodeSet = FALSE;
+        info->softNodeSet = FALSE;
         info->UciInfinite = FALSE;
         info->ponder = FALSE;
         info->stopped = FALSE;

@@ -49,8 +49,15 @@ scripts/
   data_stats.py         read-only audit of record files: eval / bucket / king-bucket histograms, duplicates,
                         WDL calibration (fitted scale K vs 400) and datagen log statistics
   test_r2_tools.py      tests for the Round 2 trainer and mixer flags
+metal_trainer/          Apple Silicon Metal GPU trainer, mixer, and eval auditor
+  Makefile              builds metal_trainer and mix_records
+  metal_trainer.mm      Objective-C++ driver (SCReLU & PairwiseCReLU, K=1/4/8, GOOBNNUE v2/v3 export)
+  nnue_metal.metal      Metal compute shaders for sparse FT + forward/backward + AdamW
+  mix_records.cpp       fast C++ out-of-core dataset mixer and bucket shuffler
+  eval_audit.c          engine-vs-record evaluation audit tool
 data_selfplay/          self-play records from tools/selfplay_nnue.py (tracked)
 data_gen/               self-play records from tools/datagen.c / run_datagen.py
+data_goob4/             working GOOB 4 training mixes and validation splits (not tracked)
 data/, data_json/, checkpoints/   created by the scripts (not tracked)
 ```
 
@@ -118,6 +125,16 @@ quantized output weight within +/-128, and the int16 accumulator must not
 overflow. `export_weights.py` and `check_net.py` warn when a net exceeds
 either limit; the engine then falls back to its slower exact kernel.
 
+### Apple Silicon Metal GPU trainer (`metal_trainer/`)
+
+For multi-billion-sample from-scratch runs on Apple Silicon GPUs (M1–M5+), `metal_trainer/` implements a standalone C++/Objective-C++ trainer using Metal compute shaders (`nnue_metal.metal`) without PyTorch or NumPy dependencies:
+
+- **`metal_trainer.mm` + `nnue_metal.metal`:** Trains `SCReLU` (`GOOBNNUE` v2) and optional `PairwiseCReLU` (`GOOBNNUE` v3) networks with `K = 1, 4, or 8` factorized king buckets, AdamW with separate `--ft-lr-scale`, `--weight-decay`, and `--bucket-decay`, cosine LR with warmup, checkpoint/resume (`last.ckpt`), multi-holdout validation curves (`curve.csv`), and direct `quantised.bin` export.
+- **`mix_records.cpp`:** Fast out-of-core C++ mixer and bucket shuffler for 68-byte record files.
+- **`eval_audit.c`:** Audits a compiled engine's `nnue_eval()` predictions against recorded centipawn labels (`mean|rec|`, `mean|nnue|`, ratio, OLS slope, correlation, MAE).
+- Build with `make -C tools/nnue_project/metal_trainer` (compiled binaries and `data_goob4/` mixes are git-ignored).
+
 To use a new net, either point the `EvalFile` UCI option at it or rebuild the
 engine with it as `src/weights/quantised.bin` (embedded at build time, with
-matching `NNUE_MIRROR=0/1` and `NNUE_KING_BUCKETS=1/4`).
+matching `NNUE_MIRROR=0/1`, `NNUE_KING_BUCKETS=1/4/8`, `NNUE_HIDDEN_SIZE`, and
+`NNUE_PAIRWISE=0/1`).

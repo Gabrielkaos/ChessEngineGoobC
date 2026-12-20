@@ -53,6 +53,11 @@ The tooling is divided into three primary operational domains:
     * `--draw-abs`: count `--draw-move` from the real game move (FEN fullmove number) instead of from the book position.
     * `--index <csv>`: one row per game (`first_record,records,result,reason,plies`).
     * Skipped and rejected counts are printed in the final summary.
+  * **Datagen v3 flags** (all off by default; v2 output is unchanged):
+    * `--soft-nodes N`: stop at iteration boundaries once `NodesSearchedThreadPool >= N` (`S_SEARCHINFO.softNodeSet`/`softNodeLimit`), with hard cap `max(nodes, 20 * N)`.
+    * `--random-plies-max N`: uniform random opening plies in `[random-plies, N]` per game (`-1` = fixed).
+    * `--subsample P`: keep each quiet position with probability `P` in `(0, 1]` (default `1.0`).
+    * `--evalfile <path>`: load an external NNUE `quantised.bin` instead of the embedded network.
 * **Opening books:** `tools/book_test.epd` (every 10th line of `book.epd`, for SPRTs of new nets) and `tools/book_datagen.epd` (the other 90%, for datagen from Gen-3 on), so test openings never appear in training data. Both are git-ignored like `book.epd`; recreate them with `awk 'NR % 10 == 0' tools/book.epd > tools/book_test.epd` and `awk 'NR % 10 != 0' tools/book.epd > tools/book_datagen.epd`.
 * **Build & Usage:**
   ```bash
@@ -77,6 +82,11 @@ The tooling is divided into three primary operational domains:
   # Datagen v2 (Gen-3): passes --max-fifty / --max-open-eval / --draw-abs through, --index writes gen_w*.csv per worker
   python3 tools/run_datagen.py --workers 12 --positions 50000000 --book tools/book_datagen.epd \
       --max-fifty 30 --max-open-eval 500 --draw-abs --index --out-dir tools/nnue_project/data_gen3
+  # Datagen v3 (GOOB 4): balanced startpos + random plies, soft-node limit, and external EvalFile
+  python3 tools/run_datagen.py --workers 8 --positions 50000000 --soft-nodes 5000 --book "" \
+      --random-plies 8 --random-plies-max 9 --max-open-eval 250 --max-fifty 80 --draw-abs \
+      --evalfile tools/nnue_project/checkpoints/goob4_p3_full381m_reg_8B/quantised.bin \
+      --out-dir tools/nnue_project/data_gen6
   ```
 
 ### 3. [`test_datagen.py`](file:///home/gabriel/Desktop/ChessEngineGoobC/tools/test_datagen.py)
@@ -227,6 +237,7 @@ The [`tools/nnue_project/`](file:///home/gabriel/Desktop/ChessEngineGoobC/tools/
 ```
 tools/nnue_project/
 ├── data_selfplay/        # Self-play records (train1.bin, val1.bin), tracked in git
+├── metal_trainer/        # Apple Silicon Metal GPU trainer, out-of-core dataset mixer (mix_records.cpp), and engine eval auditor (eval_audit.c)
 ├── checkpoints/          # Created by training: PyTorch (.pt) and exported binary (.bin) weights
 ├── data/                 # Created by data prep: binary training datasets (train.bin, val.bin)
 ├── data_json/            # Raw JSONL datasets (e.g. lichess_db_eval.jsonl.zst)

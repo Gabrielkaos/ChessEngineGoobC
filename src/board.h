@@ -15,7 +15,14 @@
    exported NNUE net. Update this to match whatever L1 size you train
    with — nnue_init() refuses to load a file whose l1_size disagrees
    (see nnue_loader.h). */
-#define NNUE_ACC_SIZE 1024
+#ifndef NNUE_HIDDEN_SIZE
+#define NNUE_HIDDEN_SIZE 1024
+#endif
+#define NNUE_ACC_SIZE NNUE_HIDDEN_SIZE
+
+#ifndef NNUE_PAIRWISE
+#define NNUE_PAIRWISE 0
+#endif
 
 #ifndef NNUE_MIRROR
 #define NNUE_MIRROR 1

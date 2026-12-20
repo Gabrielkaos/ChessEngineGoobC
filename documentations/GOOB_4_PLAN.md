@@ -14,11 +14,12 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 >   - **Remaining pending:** Fractional fixed-point LMR, exposing hardcoded search tables (`LateMovePruningCounts`, correction weights, move-ordering constants) in `src/tune.h`, depth-scaled quiet-history pruning / Round 43–44 candidates, and SPSA `full3`
 > - **Phase 2 (Multi-thread Lazy SMP overhaul — selective per-thread tables & diversification):** Full per-thread `S_SHARED_TABLES` stopped early at 600g (`4T`, `-16.81 ± 14.23` Elo, `LLR -1.04`, no verdict yet — rejected for now & reverted; Round 55); selective hot-table split (`histtable`/`chist`/`cmtable` only) + worker diversification pending
 > - **Phase 3 (From-scratch NNUE pipeline, calibration, CUDA/Metal trainer, Lichess taper, Datagen v3):**
->   - **Phase 3.1–3.3 Done:** Apple M5 Metal trainer (`tools/nnue_project/metal_trainer/`) unlocked from-scratch `(768x4 -> 1024)x2 -> 1x8` SCReLU training (`goob4_p3_full381m_reg_8B`, `8B` samples on `381.3M` Lichess+SP positions, `ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, `cp_scale=400`, `wdl_lambda=0.85`): **`GOOB-4-p3-reg`** beat `GOOB-4-phase3-base` (`+17.20 ± 9.64` Elo, `1,536` games, `460W-384L-692D`, `LLR +2.98`, LOS `99.98%` at `5+0.05`; not yet promoted to `src/weights/quantised.bin`). `Run A` (`goob4_p3_mix80_5B`, `−31.27 ± 13.40` Elo) and `Run C` (`goob4_p3_full381m_8B`, `−14.25 ± 11.29` Elo) failed and were stopped early.
->   - **Phase 3.4 (Datagen v3):** Paused (`4,075,344` records saved in `tools/nnue_project/data_gen6/`; `datagen` v3 code/tools uncommitted WIP).
+>   - **Phase 3.1–3.3 Done:** Apple M5 Metal trainer (`tools/nnue_project/metal_trainer/`) unlocked from-scratch `(768x4 -> 1024)x2 -> 1x8` SCReLU training (`goob4_p3_full381m_reg_8B`, `8B` samples on `381.3M` Lichess+SP positions, `ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, `cp_scale=400`, `wdl_lambda=0.85`): **`GOOB-4-p3-reg`** beat `GOOB-4-phase3-base` (`+17.20 ± 9.64` Elo, `1,536` games, `460W-384L-692D`, `LLR +2.98`, LOS `99.98%` at `5+0.05`); **promoted to `src/weights/quantised.bin` on 2026-12-21** (previous GOOB 3 Gen-3 net preserved as `src/weights/quantised_goob3_gen3_old.bin`; `bench.py 12` = `671,259` nodes, built-in `bench 12` = `1,403,557` nodes). `Run A` (`goob4_p3_mix80_5B`, `−31.27 ± 13.40` Elo) and `Run C` (`goob4_p3_full381m_8B`, `−14.25 ± 11.29` Elo) failed and were stopped early.
+>   - **Phase 3.4 (Datagen v3):** `data_gen6/` completed (`50,076,563` balanced records, `28.32% W / 44.09% D / 27.59% B`, `mean=+4.44 cp`). Run E (`goob4_p3_g6_k4_8B`, `K=4` on `431.2M` Li+SP mix) stopped inconclusive at `19,680` games (`+2.12 ± 2.66` Elo, `LLR +1.00`, rejected).
 > - **Phase 4 (NNUE architecture upgrade — Pairwise / L2-L3 head / 8–16 king buckets / Dual-net):**
->   - **Step 4A Tested & Rejected:** `goob4_p4a_pw1536_8B` (`PairwiseCReLU L1=1536, K=4`, `8B` samples) hit H0 vs `GOOB-4-p3-reg` in `1,836` games (`429W-531L-876D`, `-19.32 ± 8.97` Elo, `LLR -2.96` at `5+0.05`; `-12.4%` median NPS, `-0.39` plies depth). `GOOB-4-p3-reg` remains the accepted baseline.
->   - **Remaining:** Step 4C (`K=8` SCReLU on Datagen v3 + balanced self-play pool), optional 4B/4D.
+>   - **Step 4A Tested & Rejected:** `goob4_p4a_pw1536_8B` (`PairwiseCReLU L1=1536, K=4`, `8B` samples) hit H0 vs `GOOB-4-p3-reg` in `1,836` games (`429W-531L-876D`, `-19.32 ± 8.97` Elo, `LLR -2.96` at `5+0.05`; `-12.4%` median NPS, `-0.39` plies depth).
+>   - **Step 4C Tested & Rejected:** `goob4_p4c_g6_k8_8B` (`K=8` SCReLU `L1=1024`, `8B` samples on `full_li231m_sp200m_g6.bin`) finished the `5,000`-game cap vs `GOOB-4-p3-reg` at `1,251W-1,303L-2,446D` (`49.48%`, `-3.61 ± 5.24` Elo, `LLR -2.15`, `LOS 8.83%` at `5+0.05`; `-1.3%` mean NPS). `GOOB-4-p3-reg` remains the accepted baseline.
+>   - **Remaining:** Optional Step 4B (deep `L2/L3` head), larger balanced `data_gen6+` self-play pool, or Step 4D (dual-net).
 > - **Phase 5 (Post-net SPSA `full4`, NPS profiling, cross-platform GOOB 4 verification):** Pending
 
 ---
@@ -33,7 +34,7 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 | **Built-in `bench 12` (30 pos)** | `1,515,605` nodes (`2,626,698` nps on Apple Silicon `arm64` universal) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
 | **`tools/sprt/bench.py` (16 pos, d12)** | `680,105` nodes (`2,720,420` nps on Apple Silicon `arm64` universal) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
 | **Release Strength Match** | `+504.32 ± 48.49 Elo` vs GOOB 2.1 (`451W - 3L - 46D`, 500 games, `6+0.06`, 1T, 32 MB) | [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md) |
-| **Current `main` (`GOOB 4-BETA`)** | `7e9b04c` (includes `tm/pr1-correctness-overhead` `a17c5a0`; `bench.py 12 = 680,105` nodes, bit-identical to GOOB 3; `tools/sprt/bin/GOOB-3-base` frozen) | [`search_pr_evaluations_oct2026.md`](search_pr_evaluations_oct2026.md) |
+| **Current `main` (`GOOB 4-BETA`)** | `GOOB-4-p3-reg` promoted to `src/weights/quantised.bin` (2026-12-21; sha256 `ea941792…`; Gen-3 preserved as `src/weights/quantised_goob3_gen3_old.bin`; `bench.py 12 = 671,259` nodes, built-in `bench 12 = 1,403,557` nodes; `tools/sprt/bin/GOOB-4-p3-reg`, `GOOB-3-base` frozen) | [`nnue_results_log.md`](nnue_results_log.md) |
 
 ---
 
@@ -118,6 +119,8 @@ In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experim
 | `goob4_p3_mix80_5B` (Phase 3.3 Run A: `cp_scale=155`, 80% SP) | `tools/sprt/logs/goob4-p3-mix80-stc.log` | `-31.27 ± 13.40` Elo (`1T`, `5+0.05`, `LLR -2.39`, stopped at 880g) | Eval scale compression; keep `cp_scale=400` and full-dataset calibration |
 | `goob4_p3_full381m_8B` (Phase 3.3 Run C: `p=2.6`, unscaled FT LR, `bd=1e-4`) | `tools/sprt/logs/goob4-p3-full381m-stc.log` | `-14.25 ± 11.29` Elo (`1T`, `5+0.05`, `LLR -1.60`, stopped at 1,000g) | Replaced by regularized `Run D` (`ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, `p=2.0`) |
 | `goob4_p4a_pw1536_8B` (Phase 4A: `PairwiseCReLU L1=1536, K=4`) | `tools/sprt/logs/goob4-p4a-vs-p3reg-stc.log` | `-19.32 ± 8.97` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR -2.96` H0 in 1,836g) | Only revisit on a much larger balanced self-play pool or with faster/deeper arch |
+| `goob4_p3_g6_k4_8B` (Phase 3.4 Run E: `50M` `data_gen6` in `431M` mix) | `tools/sprt/logs/goob4-g6-k4-vs-p3reg-stc.log` | `+2.12 ± 2.66` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR +1.00`, stopped at 19,680g) | `50M` `data_gen6` was only `11.6%` of the `431M` pool; need larger balanced SP share |
+| `goob4_p4c_g6_k8_8B` (Phase 4C Run F: `K=8` SCReLU `L1=1024` in `431M` mix) | `tools/sprt/logs/goob4-g6-k8-vs-p3reg-stc.log` | `-3.61 ± 5.24` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR -2.15`, `LOS 8.83%`, 5,000g cap) | Lower val MSE didn't convert to Elo on the mostly-Lichess/v2 `431M` pool; only revisit on a much larger balanced SP pool |
 
 ---
 

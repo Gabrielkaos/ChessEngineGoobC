@@ -1452,6 +1452,7 @@ void IterativeDeepening(THREAD_SEARCH_WORKER *workerthread){
         if(!info->UciInfinite){
             //limited by depth
             if(info->depthSet && currentDepth>=info->depth)break;
+            if(threadNum==0 && info->softNodeSet && NodesSearchedThreadPool(info) >= info->softNodeLimit) break;
 
             if(threadNum==0 && info->softTimeSet && currentDepth > 4 && !info->stopOnPonderhit){
 
