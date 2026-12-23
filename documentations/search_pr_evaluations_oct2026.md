@@ -1244,7 +1244,39 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`b1b4724`, baseline b
 
 ---
 
-## 65. Summary of All Merged Features on `main`
+## 65. Round 63: Fractional Fixed-Point LMR (`search/fractional-lmr` / `lmr_frac1`) (December 21, 2026)
+
+Tested against the promoted **`GOOB-4-p3-reg`** baseline on `main` (`5f56c87`, baseline binary `tools/sprt/bin/GOOB-4-p1-base`, `bench.py 12 = 671,259` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`search/fractional-lmr`** (`lmr_frac1`) | **REVERTED** | 5,000 | 1,169 - 1,196 - 2,635 | 49.73% | **-1.88 ± 5.03** | -1.54 (-52.1%) | **Rejected (5,000g cap) & Reverted** |
+
+* **Changes (`src/tune.h`, `src/search.c`):** Replaced 8 rigid `±1024` LMR steps with 8 `1024`-scaled `TP(...)` parameters (`LMRNotImproving`, `LMRQuietNonPV`, `LMRInCheckKing`, `LMRSpecialBonus`, `LMRCutNode`, `LMRQuietTTCapture`, `LMRNoisyNonPV`, `LMRNoisyTTCapture`, `[0, 2048]`, `c_end=100`). Pre-tune plumbing build was 100% node-identical (`671,259` nodes).
+* **SPSA Run (`lmr_frac1`):** 16 params (`^LMR|AllNode`), `4,000` iters (`16,000` games), `3+0.03`, `8` workers, `16 MB` hash, `r_end=0.002`, `4.8h` (`832 it/h`), `0` params at bounds, updating 11 defaults (`LMRQuietHistDiv 5021->5179`, `LMRSpecialBonus 1024->1046`, `LMRNotImproving 1024->1037`, `LMRNoisyNonPV 1024->1036`, `LMRQuietNonPV 1024->1033`, `LMRNoisyTTCapture 1024->1033`, `AllNodeBase 295->302`, `AllNodeScale 273->278`, etc.).
+* **Correctness & Bench:** `bench.py 12 = 716,316` nodes (`2,522,239` nps), `test` `7/7` PASS, `perft 4 = 197,281`, `eval` symmetry `23==23==23`, 2-thread smoke test passed.
+* **Validation Match:** `tools/sprt/logs/goob4-lmr-frac1-stc.log` (`5+0.05`, `[0, 3]` logistic, `1T`, `32 MB`, `tools/book.epd`, `8` concurrent games, `ROUNDS=2500`): `nElo -3.59 ± 9.63`, `LOS 23.23%`, `DrawRatio 50.40%`, `PairsRatio 0.94`, `Ptnml(0-2): [15, 624, 1260, 575, 26]`, `WL/DD Ratio 0.75`, `LLR -1.54 (-52.1%)`, elapsed `02:31:56`.
+* **Analysis:** `r_end=0.002` at 4,000 iters yielded `rms_walk=19.6`, starving `1024`-scale params to ±1–22 unit drift. Reverted cleanly.
+
+---
+
+## 66. Round 64: Full 92-Parameter SPSA Retune (`spsa/full4` / `full4`) (December 21–23, 2026)
+
+Tested against `GOOB-4-p1-base` (`main` `5f56c87`, `bench.py 12 = 671,259` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`spsa/full4`** (`full4`) | **REVERTED** | 9,000 *(9,020 state)* | 2,096 - 2,078 - 4,826 | 50.10% | **+0.69 ± 3.82** | -0.64 (-21.6%) | **Stopped by User & Reverted** |
+
+* **Changes (`src/tune.h`, `src/tune.c`, `src/search.h`, `src/search.c`, `src/correction.c`, `src/correction_types.h`, `src/movepicker.c`, `src/history.h`, `src/history.c`):** Kept fractional LMR plumbing (reset to baseline) and exposed 21 hardcoded constants in `src/tune.h` (`92` total params): quadratic LMP (`LateMovePruningDepth`, `LMPBaseNI/I`, `LMPCoeffNI/I`), `MVVAugPawn..Queen`, `QuietPawnHistMul`, `QuietLowPlyMul`, `ContHistW0..W3`, and correction update weights (`CorrUpPawnW`, `CorrUpMinorW`, `CorrUpNonPawnW`, `ContCorrUpSS2W`, `ContCorrUpSS4W`).
+* **SPSA Run (`full4`):** `10,000` iters (`40,000` games), `3+0.03`, `8` workers, `16 MB` hash, `r_end=0.004`, `11.7h` (`~858 it/h`), `0` params at bounds, updating `82/92` defaults (`NMPEvalMax 3->2`, `NMPBase 5->6`, `NMPDepthDiv 6->5`, `NMPVerifyDepth 16->14`, `IIRDepth 5->6`, `probCutDepth 7->6`, `FutilityPruningDepth 8->9`, `LateMovePruningDepth 8->7`, `SEEPruningDepth 9->10`, `SingularDepth 8->7`, `DoubleExtMargin 121->137`, `MaxDoubleExtensions 6->5`, `LMRQuietHistDiv 5021->5576`, `LMRInCheckKing 1024->1126`, `LMRNoisyTTCapture 1024->954`, `HistBonusMax 1740->1932`, `QuietCheckBonus 16672->17720`, `MVVAugKnight 3150->3360`, `MVVAugBishop 3150->3321`, `MVVAugRook 4725->4554`, `MVVAugQueen 9100->8936`, etc.).
+* **Correctness & Bench:** `bench.py 12 = 758,726` nodes (`2,455,423` nps), `test` `7/7` PASS, `perft 4 = 197,281`, `eval` symmetry `23==23==23`, 2-thread smoke test passed.
+* **Validation Match:** `tools/sprt/logs/goob4-spsa-full4-stc.log` (`5+0.05`, `[0, 3]` logistic, `1T`, `32 MB`, `tools/book.epd`, `8` concurrent games; resumed past the initial 5,000g cap to `rounds=20000` at user request, then stopped at **`9,000` logged games**, `9,020` in `state.json` `2,098W - 2,081L - 4,841D`): `nElo +1.31 ± 7.18`, `LOS 63.93%`, `DrawRatio 49.51%`, `PairsRatio 1.00`, `Ptnml(0-2): [38, 1097, 2228, 1083, 54]`, `WL/DD Ratio 0.68`, `LLR -0.64 (-21.6%)`.
+* **Analysis & Action:** Mirrors Round 28 (`full2`, `+0.61 ± 2.48` Elo over 22.6k games) — confirms GOOB's `full1` search constants are already near-optimal on `GOOB-4-p3-reg` and single-thread search parameter tuning is at a ~`+0–1` Elo ceiling. Stopped by user and reverted cleanly to `main` (`5f56c87`, `bench.py 12 = 671,259`).
+
+---
+
+## 67. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1288,7 +1320,7 @@ Tested against `GOOB 4-BETA` post-PR-1 baseline on `main` (`b1b4724`, baseline b
 
 ---
 
-## 66. Closing Instructions for GitHub PRs
+## 68. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`
