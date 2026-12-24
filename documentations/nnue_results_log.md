@@ -557,3 +557,37 @@ Evaluated Stockfish-19-style `(768x4 -> 1024)x2 -> 1024 -> 16 -> 32 -> 1 x 8 + L
 `goob4-p4b-pwdeep-vs-p3reg-stc` Ptnml(0-2): `[68, 423, 866, 427, 18]`, `nElo −16.11 ± 11.34`, `DrawRatio 48.06%`, `PairsRatio 0.91`, `WL/DD 0.99`, `LLR -2.96 (-100.4%)`, elapsed `01:47:29`, `NEW` had `2` timeouts and `0` crashes. Across the PGN (`202,180` vs `202,186` moves), `NEW` averaged `16.115` plies vs `BASE` `16.294` (`-0.179` plies at `126.62ms` vs `125.76ms` move time).
 
 **Decision:** **REJECTED (H0 at STC).** Pairwise Deep recovered `11.5` pp of NPS (`-31.0% -> -19.5%`) and cut depth loss by two-thirds (`-0.529 -> -0.179` plies), beating `p4b-deep` by `+2.8` Elo at STC, but compressing `2048 -> 1024` inputs via pairwise at `L1=1024` lost most of `p4b-deep`'s per-node gain (`+22.03 -> +1.16` Elo at `10k` nodes). Code reverted from `main` (archived locally on unmerged branch `nnue/phase4b-deep-head`); **`GOOB-4-p3-reg`** remains the accepted production net.
+
+---
+
+## GOOB 4 Phase 4D-v2: Search-Window Dual-Net Gating (`goob4_p4d_wdual`) (2026-12-24)
+
+Tested search-window gating in `src/search.c` using the existing `goob4_p4d_small128_4B` (`L1=128`) + `goob4_p4b_deep_8B` (`SCReLU Deep`) networks so the Big Net runs whenever the adjusted small-net eval falls inside `[alpha - DualThreshold, beta + DualThreshold]` (and on PV nodes), while keeping TT eval (`VALUE_NONE` when small used) and `updateCorrectionHistory()` (`usedBigEval`) free of small-net contamination.
+
+* **Modes (`DualMode` UCI option):** `0` = QS-only gating; `1` = QS + padded non-PV AB (RFP/Futility margins added); `2` = QS + simple non-PV AB (also uses small net when `inCheck`).
+* **Small-vs-big error (`n=1,000`, `r2/val_gen3.bin`):** `|small128 - p4b-deep|` `mean=80.1 cp`, `p50=55`, `p75=102`, `p90=177`, `p95=235`, `p98=322`, `p99=431`, `max=904`.
+* **Correctness:** Built `tools/sprt/bin/GOOB-4-p4d-wdual` with zero warnings. NEON vs scalar bit-exact `bench 10` on `(mode=0, th=250) = 449,301`, `(1, 250) = 513,660`, `(2, 250) = 419,452`, and `(1, 4000) = 451,830` (exact match to standalone `GOOB-4-p4b-deep`); `eval` symmetry `22 == 22 == 22`, `perft 4 = 197,281`, mate-in-1 `d1d8`.
+* **Paired NPS (`bench.py 12` FENs vs `p3-reg` avg `2,900,270` nps) & `300g` `10k`-node sweep (`1T`, `32 MB`, `book_test.epd`):**
+
+| Config (`DualMode`, `DualThreshold`) | Paired NPS vs `p3-reg` | `10k`-Node Elo (`300g`) | Record (`W-L-D`, LOS) | Log |
+| :--- | :---: | :---: | :---: | :--- |
+| `mode=1, th=4000` *(big only)* | `1,994,351` (`-31.24%`) | `+22.03 ± 30.36` | `118-99-83` (`92.36%`) | `goob4-p4b-deep-vs-p3reg-10kn.log` |
+| `mode=0, th=150 / 250 / 300` | `-28.86% / -30.58% / -31.08%` | — | — | *(NPS only)* |
+| `mode=0, th=200` *(QS-only)* | `2,037,472` (`-29.75%`) | **`+32.52 ± 27.99`** | `109-81-110` (`98.92%`) | `goob4-p4d-wdual-m0-th200-10kn.log` |
+| `mode=1, th=150 / 300` | `-24.39% / -30.43%` | — | — | *(NPS only)* |
+| `mode=1, th=200` *(QS + cons AB)* | `2,119,757` (`-26.91%`) | `+5.79 ± 28.86` | `104-99-97` (`65.33%`) | `goob4-p4d-wdual-m1-th200-10kn.log` |
+| `mode=1, th=250` *(QS + cons AB)* | `2,053,640` (`-29.19%`) | **`+44.25 ± 29.47`** | `123-85-92` (`99.86%`) | `goob4-p4d-wdual-m1-th250-10kn.log` |
+| `mode=2, th=150` *(QS + simple AB)* | `2,306,912` (`-20.46%`) | `-18.55 ± 30.13` | `96-112-92` (`11.28%`) | `goob4-p4d-wdual-m2-th150-10kn.log` |
+| **`mode=2, th=200`** *(QS + simple AB)* | **`2,199,067` (`-24.18%`)** | **`+25.52 ± 27.90`** | **`106-84-110` (`96.44%`)** | `goob4-p4d-wdual-m2-th200-10kn.log` |
+| `mode=2, th=250` *(QS + simple AB)* | `2,086,875` (`-28.05%`) | **`+37.20 ± 31.67`** | `114-82-104` (`99.00%`) | `goob4-p4d-wdual-m2-th250-10kn.log` |
+| `mode=2, th=300` *(QS + simple AB)* | `2,076,257` (`-28.41%`) | `-2.32 ± 32.67` | `101-103-96` (`44.46%`) | `goob4-p4d-wdual-m2-th300-10kn.log` |
+| `mode=2, th=350` | `-30.12%` | — | — | *(NPS only)* |
+| `mode=2, th=0` *(`small128` alone)* | `4,884,676` (`+68.42%`) | `-192.40 ± 36.33` | `37-188-75` (`0.00%`) | `goob4-p4d-th0-10kn.log` |
+
+| Run | TC | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-p4d-wdual-m2-th200-stc` (`[0, 3]`, `book_test.epd`) | `5+0.05`, 1T, 32 MB, conc 8 | 3,444 | 840 - 935 - 1,669 | 48.62% | **−9.59 ± 6.60** | LLR −2.97, LOS 0.22% | **Rejected (H0)** |
+
+`goob4-p4d-wdual-m2-th200-stc` Ptnml(0-2): `[57, 422, 815, 415, 13]`, `nElo −16.87 ± 11.60`, `DrawRatio 47.33%`, `PairsRatio 0.89`, `WL/DD 0.96`, `LLR -2.97 (-101.0%)`, elapsed `01:43:29`; `NEW` had `1` timeout / `0` crashes, `BASE` `2` timeouts / `0` crashes. Across the PGN (`197,145` vs `197,127` moves), `NEW` averaged `16.368` plies vs `BASE` `16.530` (`-0.162` plies at `125.08ms` vs `124.39ms` move time).
+
+**Decision:** **REJECTED (H0 at STC).** Search-window gating + protecting TT/corrhist completely solved the per-node accuracy loss of static gating (`-19.71 -> +25.52..+44.25` Elo at `10k` nodes) and cut depth loss from `-0.529` to `-0.162` plies. However, because `small128` has `p90=177 cp` error vs `p4b-deep`, `th < 200` loses accuracy while `th=200` still invokes both nets on most near-window AB nodes (`-24.18%` NPS). Code archived locally on unmerged branch `nnue/phase4d-window-dual`; **`GOOB-4-p3-reg`** remains the accepted production net.
