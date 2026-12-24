@@ -18,8 +18,11 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 >   - **Phase 3.4 (Datagen v3):** `data_gen6/` completed (`50,076,563` balanced records, `28.32% W / 44.09% D / 27.59% B`, `mean=+4.44 cp`). Run E (`goob4_p3_g6_k4_8B`, `K=4` on `431.2M` Li+SP mix) stopped inconclusive at `19,680` games (`+2.12 ± 2.66` Elo, `LLR +1.00`, rejected).
 > - **Phase 4 (NNUE architecture upgrade — Pairwise / L2-L3 head / 8–16 king buckets / Dual-net):**
 >   - **Step 4A Tested & Rejected:** `goob4_p4a_pw1536_8B` (`PairwiseCReLU L1=1536, K=4`, `8B` samples) hit H0 vs `GOOB-4-p3-reg` in `1,836` games (`429W-531L-876D`, `-19.32 ± 8.97` Elo, `LLR -2.96` at `5+0.05`; `-12.4%` median NPS, `-0.39` plies depth).
->   - **Step 4C Tested & Rejected:** `goob4_p4c_g6_k8_8B` (`K=8` SCReLU `L1=1024`, `8B` samples on `full_li231m_sp200m_g6.bin`) finished the `5,000`-game cap vs `GOOB-4-p3-reg` at `1,251W-1,303L-2,446D` (`49.48%`, `-3.61 ± 5.24` Elo, `LLR -2.15`, `LOS 8.83%` at `5+0.05`; `-1.3%` mean NPS). `GOOB-4-p3-reg` remains the accepted baseline.
->   - **Remaining:** Optional Step 4B (deep `L2/L3` head), larger balanced `data_gen6+` self-play pool, or Step 4D (dual-net).
+>   - **Step 4B Tested & Rejected (on time):** `goob4_p4b_deep_8B` (SCReLU Deep `(768x4 -> 1024)x2 -> 2048 -> 16 -> 32 -> 1 x 8 + L2[15]` skip, `8B` samples) reached best `val.bin` MSE (`0.003300`, `-13.0%`) and **`+22.03 ± 30.36` Elo at fixed `10k` nodes** (`300g`, NOT accepted on nodes alone), but hit H0 at `5+0.05` in `2,764` games (`641W-737L-1,386D`, **`-12.07 ± 7.27` Elo**, `LLR -2.96`; `-31.00%` NPS, `-0.529` plies). Reverted from `main` (archived locally on `nnue/phase4b-deep-head`).
+>   - **Step 4B-v2 Tested & Rejected:** `goob4_p4b_pwdeep_8B_r2` (Pairwise Deep `(768x4 -> 1024)x2 -> 1024 -> 16 -> 32 -> 1 x 8 + L2[15]` skip, `8B` samples) recovered NPS (`-19.50%`, `-0.179` plies) and hit `val.bin=0.003380` (`-10.8%`), but was even per node (`+1.16 ± 28.50` Elo, `300g` `10k` nodes) and hit H0 at `5+0.05` in `3,604` games (`894W-990L-1,720D`, **`-9.26 ± 6.52` Elo**, `LLR -2.96`). Reverted from `main` (archived locally on `nnue/phase4b-deep-head`).
+>   - **Step 4C Tested & Rejected:** `goob4_p4c_g6_k8_8B` (`K=8` SCReLU `L1=1024`, `8B` samples on `full_li231m_sp200m_g6.bin`) finished the `5,000`-game cap vs `GOOB-4-p3-reg` at `1,251W-1,303L-2,446D` (`49.48%`, `-3.61 ± 5.24` Elo, `LLR -2.15`, `LOS 8.83%` at `5+0.05`; `-1.3%` mean NPS).
+>   - **Step 4D Tested & Rejected (diagnostic):** `L1=128` small net (`4B`, `-192.40` Elo standalone) + `p4b-deep` dual-net gating (`DualThreshold=150..250`) regressed to `-44.25 .. -19.71` Elo at `10k` nodes while keeping `-8.2% .. -16.2%` NPS; STC skipped. Reverted from `main` (archived locally on `nnue/phase4b-deep-head`).
+>   - **Accepted baseline:** `GOOB-4-p3-reg` remains the promoted production net (`src/weights/quantised.bin`).
 > - **Phase 5 (Post-net SPSA `full4`, NPS profiling, cross-platform GOOB 4 verification):** Pending
 
 ---
@@ -121,6 +124,9 @@ In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experim
 | `goob4_p3_mix80_5B` (Phase 3.3 Run A: `cp_scale=155`, 80% SP) | `tools/sprt/logs/goob4-p3-mix80-stc.log` | `-31.27 ± 13.40` Elo (`1T`, `5+0.05`, `LLR -2.39`, stopped at 880g) | Eval scale compression; keep `cp_scale=400` and full-dataset calibration |
 | `goob4_p3_full381m_8B` (Phase 3.3 Run C: `p=2.6`, unscaled FT LR, `bd=1e-4`) | `tools/sprt/logs/goob4-p3-full381m-stc.log` | `-14.25 ± 11.29` Elo (`1T`, `5+0.05`, `LLR -1.60`, stopped at 1,000g) | Replaced by regularized `Run D` (`ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, `p=2.0`) |
 | `goob4_p4a_pw1536_8B` (Phase 4A: `PairwiseCReLU L1=1536, K=4`) | `tools/sprt/logs/goob4-p4a-vs-p3reg-stc.log` | `-19.32 ± 8.97` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR -2.96` H0 in 1,836g) | Only revisit on a much larger balanced self-play pool or with faster/deeper arch |
+| `goob4_p4b_deep_8B` (Phase 4B: SCReLU Deep `2048->16->32->1x8 + skip`) | `tools/sprt/logs/goob4-p4b-deep-vs-p3reg-stc.log` | `-12.07 ± 7.27` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR -2.96` H0 in 2,764g; `-31.0%` NPS, `-0.529` plies); `+22.03 ± 30.36` at `10k` nodes (`300g`, not accepted on nodes alone) | Only revisit with LTC testing, sparsity regularization (`nnz4 < 25%`), or search-window dual gating |
+| `goob4_p4b_pwdeep_8B_r2` (Phase 4B-v2: Pairwise Deep `1024->16->32->1x8 + skip`) | `tools/sprt/logs/goob4-p4b-pwdeep-vs-p3reg-stc.log` | `-9.26 ± 6.52` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR -2.96` H0 in 3,604g; `-19.5%` NPS, `-0.179` plies); `+1.16 ± 28.50` at `10k` nodes (`300g`) | Only revisit at wider L1 (`1536+`) with higher sparsity / faster inference |
+| `goob4_p4d_small128_4B` + `p4b-deep` (Phase 4D: Dual-Net `|smallEval| >= th`) | `tools/sprt/logs/goob4-p4d-th*-10kn.log` | `-19.71 .. -44.25` Elo at `10k` nodes (`th=250..150`, `300g`; `small128` alone `-192.40`); `-8.2% .. -16.2%` NPS; STC skipped | Only revisit with a stronger small net or search-window (`|eval - beta|`) gating |
 | `goob4_p3_g6_k4_8B` (Phase 3.4 Run E: `50M` `data_gen6` in `431M` mix) | `tools/sprt/logs/goob4-g6-k4-vs-p3reg-stc.log` | `+2.12 ± 2.66` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR +1.00`, stopped at 19,680g) | `50M` `data_gen6` was only `11.6%` of the `431M` pool; need larger balanced SP share |
 | `goob4_p4c_g6_k8_8B` (Phase 4C Run F: `K=8` SCReLU `L1=1024` in `431M` mix) | `tools/sprt/logs/goob4-g6-k8-vs-p3reg-stc.log` | `-3.61 ± 5.24` Elo vs `GOOB-4-p3-reg` (`1T`, `5+0.05`, `LLR -2.15`, `LOS 8.83%`, 5,000g cap) | Lower val MSE didn't convert to Elo on the mostly-Lichess/v2 `431M` pool; only revisit on a much larger balanced SP pool |
 
@@ -139,25 +145,20 @@ In [`nnue_results_log.md`](nnue_results_log.md), every late Round 2 NNUE experim
 ### Phase 1: Quick Wins in Search, Tuning & Time Management
 *Goal: Claim immediate +15 to +35 Elo on top of GOOB 3's mature search before touching NNUE.*
 
-1. **[Pending] Fractional Fixed-Point LMR (`src/search.c`, `src/tune.h`):**
-   * Replace the coarse `±1024` integer steps in [`src/search.c`](../src/search.c#L815-L846) (`!improving`, `!pvNode`, `inCheck && kingMove`, `isSpecial`, `cutNode`, `ttCapture`, plus noisy LMR terms) with tunable `1024`-scaled `TP(...)` parameters in [`src/tune.h`](../src/tune.h).
-   * Add a smooth `(eval - beta)` or `statScore` reduction adjustment where beneficial, and tune the LMR subset via `tools/spsa/spsa.py`.
-2. **[Pending] Expose Hardcoded Search Tables in `src/tune.h`:**
-   * Replace static `LateMovePruningCounts[2][9]` ([`src/search.h`](../src/search.h#L20-L23)) with a tunable quadratic formula `a + b * depth * depth` (for non-improving and improving).
-   * Expose correction history update weights (`CORR_UP_PAWN_W`, `CORR_UP_MINOR_W`, `CORR_UP_NONPAWN_W` in [`src/correction.c`](../src/correction.c#L27-L29)) and move-ordering weights (`MVVAugment`, quiet history multipliers, continuation slot weights).
+1. **[Tested & Reverted — Rounds 63–64] Fractional Fixed-Point LMR (`src/search.c`, `src/tune.h`):**
+   * Tested via `lmr_frac1` (Round 63: `-1.88 ± 5.03` Elo, 5,000g cap) and jointly in `full4` (Round 64: `+0.69 ± 3.82` Elo, stopped at 9,000g); both reverted.
+2. **[Tested & Reverted — Round 64] Expose Hardcoded Search Tables in `src/tune.h`:**
+   * Quadratic LMP, correction-history update weights, and move-ordering weights tested jointly in `full4` (92 params, `+0.69 ± 3.82` Elo, stopped at 9,000g) and reverted.
 3. **Time Management Overhaul & Tuning (`src/uci.c`, `src/search.c`, `src/tune.h`):**
    * **[Done]** PR 1 (`tm/pr1-correctness-overhead`, Round 58, `a17c5a0`): 64-bit TM arithmetic, `movestogo == 0` sub-second cyclic guard, default `Move Overhead = 10` ms, removal of sudden-death `minOpt` floor, main-thread 512-node `checkUp()` (`+29.36 ± 10.27` Elo `6+0.06` H1; `+1.92 ± 4.34` Elo `30+0.3` `LLR +2.37`; `0` vs `8` timeouts in `3+0`; `+8.34 ± 16.22` Elo in `40/10`).
-   * **[Rejected / Reverted]** PR 2 (`tm/pr2-continuous-node-effort`, Round 59, H0 `-2.73 ± 4.06` Elo in 7,134g) and PR 3a (`tm/pr3a-smooth-time-reduction`, stopped at 4,478g, `-3.10 ± 5.35` Elo, `LLR -1.85`).
-   * **[WIP / Paused]** PR 3b (`tm/pr3b-intra-smp-bestmove-changes`): intra-iteration / SMP-aggregated `bestMoveChanges` (`tm3b-stc` paused at 1,956g, `-0.36 ± 7.50` Elo, `LLR -0.38`, resumable state in `tools/sprt/logs/tm3b-stc.state.json`).
-   * **[Pending]** Move remaining hardcoded TM constants (`fallingEval`, `timeReduction`, `bestMoveInstability`, `nodesEffort` threshold/ratio, `optScale`/`maxScale`) from [`src/uci.c`](../src/uci.c) and [`src/search.c`](../src/search.c) into `src/tune.h`, tune via dedicated TM SPSA / `full3`, and confirm at both STC (`5+0.05`) and LTC (`30+0.3`).
+   * **[Rejected / Reverted]** PR 2 (`tm/pr2-continuous-node-effort`, Round 59, H0 `-2.73 ± 4.06` Elo in 7,134g), PR 3a (`tm/pr3a-smooth-time-reduction`, stopped at 4,478g, `-3.10 ± 5.35` Elo, `LLR -1.85`), PR 3b (`tm/pr3b-intra-smp-bestmove-changes`, Round 60, stopped at 5,276g, `+0.13 ± 4.65` Elo, `LLR -0.73`), PR 4 (`tm/pr4-increase-depth`, Round 61, stopped at 13,438g, `-0.18 ± 3.08` Elo, `LLR -2.04`), and PR 5 (`tm/pr5-spsa-tune`, Round 62, `tm_spsa1` 10k games, validation stopped at 2,924g, `-2.97 ± 6.23` Elo, `LLR -1.33`).
 4. **Targeted New Search Features (One PR Each):**
    * **[Tested & Reverted — Round 56]** Generic material/phase eval scaling (`(210 + material) / 256`); only revisit drawish-endgame-specific scaling (e.g. OCB) if needed.
    * **[Tested & Reverted — Round 57]** Major-piece correction history (`majorCorrHist`).
    * **[Pending]** Depth-scaled combined quiet-history pruning: test replacing/augmenting fixed `CounterMovePruningDepth` / `FollowUpMovePruningDepth` with `hist < -margin * depth` (or `lmrDepth`).
    * **[Pending]** Revisit remaining inconclusive candidates after `full3` retuning (`opt/partial-sort-quiets` Round 43, `search/discovered-checks-ordering` Round 44) — noting Round 37 (`search/good-noisy-hist-see`) was already superseded and merged by Round 53 (`search/good-noisy-chist-see`, `25cd6cd`), and Round 46 (`search/tm-continuous-effort`) was superseded & rejected by Round 59.
-5. **[Pending] Full Post-Round-54 SPSA Retune (`full3`):**
-   * Run a long SPSA tune (15k–25k iterations) covering all search + LMR + TM parameters (since `full1` was in Round 24 and `full2` in Round 28 never merged).
-   * Confirm via STC and LTC SPRT against `GOOB-3-base` (and post-PR-1 `main`).
+5. **[Tested & Reverted — Round 64] Full Post-Round-54 SPSA Retune (`full4`):**
+   * Tested 92 params (10k iters / 40k games); validation stopped at 9,000g (`+0.69 ± 3.82` Elo, `LLR -0.64`) and reverted. Only revisit after a major accepted NNUE upgrade.
 
 ---
 

@@ -484,3 +484,76 @@ Promoted **`GOOB-4-p3-reg`** (`+17.20 ± 9.64` Elo over GOOB 3 Gen-3 at `5+0.05`
   * `eval` symmetry: `Eval:23`, `Eval Mirrored:23`, `Eval H-Mirrored:23`.
   * `tools/test_incremental`: `14/14` tests passed (`50` random games, `2,991` plies, `0` mismatches).
   * `tools/datagen --help`: verified Datagen v2/v3 CLI flags present.
+
+---
+
+## GOOB 4 Phase 4B: Deep Hidden-Layer Head (SCReLU Deep, `goob4_p4b_deep_8B`) (2026-12-23)
+
+Evaluated `(768x4 -> 1024)x2 -> 2048 -> 16 -> 32 -> 1 x 8 + L2[15]` linear skip (`GOOBNNUE` v4, `NNUE_DEEP=1 NNUE_PAIRWISE=0`, `6,565,968` bytes) trained from scratch on the Apple M5 Metal GPU against **`GOOB-4-p3-reg`**.
+
+* **Run:** `tools/nnue_project/checkpoints/goob4_p4b_deep_8B`
+* **Dataset & Recipe:** `tools/nnue_project/data_goob4/full_li231m_sp150m.bin` (`381,285,131` records), exact Run D recipe (`8,000.00M` samples, `488,281` steps, `12,903.79s` / `3h 35m 04s`, avg `619,973 pos/s`, `lr=1e-3 -> 1e-5`, `warmup_frac=0.01`, `ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, `clip=1.98`, `cp_scale=base_cp_scale=engine_scale=400`, `wdl_lambda=0.85`, `loss_power=2.0`, `pos_per_tg=4`, `seed=42`).
+* **Final Validation MSE (`step 488,281`):** `train_loss=0.003792`, `val.bin=0.003300` (**`-13.0%`** vs `p3-reg`'s `0.003791`), `val_gen3=0.003828 (eval 0.002580)`, `val_gen4=0.004099 (eval 0.002524)`, `val_gen5=0.004115 (eval 0.002585)`.
+* **Weights, Export & Quantization:** `ft_rms=0.1730`, `ft_b_mean=-0.3495` (`6.2% > 0`), `ft_b_rms=0.4129`, `l1w=0.2251(0.992)`, `l2w=0.7320(7.963)`, `l3w=0.3900(1.519)`. Exported `quantised.bin` (`6,565,968` bytes, rounded `x1=(c*c+256)>>9`, `QL1W_DEEP=128`): `clamped=0 l1w_clamped=0`, `max|q_l1w|=127` (sat `1,161/262,144 = 0.443%`), `max|q_l2w|=510`, `max|q_l3w|=97`, `acc_bound=[-13782, 7991]`.
+* **Float-vs-Quant, Sparsity & Calibration (`n=1,000`):**
+  * Float-vs-quant (`r2/val_gen3.bin`): `bias=-3.065 cp | MAE=6.856 cp | RMSE=8.847 cp | max|err|=29.508 cp` (beats `p3-reg` MAE `7.249 cp`).
+  * Sparsity (`r2/val_gen3.bin`): `act=15.05%`, `nnz4=47.83%` (`244.9/512` active chunk-4 groups).
+  * Calibration: `val_gen3` `ratio=1.0004 slope=0.9190 corr=0.9604`; `val.bin` `ratio=0.8789 slope=0.6891 corr=0.8491`; `val_gen4` `ratio=0.9461 corr=0.9682`; `val_gen5` `ratio=0.9229 corr=0.9675`.
+* **Correctness & NPS:** NEON (`vdotq_s32`, fused 1-ply updates) vs scalar exact (`5/5` FENs + Mirrored/H-Mirrored, `bench 10 = 451,830` nodes, `4.16x` speedup), `test` (`7/7`), `perft 4` (`197,281`), `test_incremental` (`14/14`, `2,991` plies, `0` mismatches). Paired `bench.py 12` (5 alternating pairs vs `GOOB-4-p3-reg`): mean `1,933,218` vs `2,801,710` (**`ratio=0.6900`, `-31.00%`**; median `1,940,713` vs `2,808,615`, `-30.90%`; `793,752` vs `671,259` nodes). Built-in `bench 12`: `1,468,015` nodes (`1,908,992` nps) vs `1,403,557` nodes (`2,678,543` nps, `-28.73%`).
+
+| Run | TC / Nodes | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-p4b-deep-vs-p3reg-10kn` (diag) | `10,000` nodes, 1T, 32 MB | 300 | 118 - 99 - 83 | 53.17% | **+22.03 ± 30.36** | LOS 92.36% | Stronger per node *(not accepted on nodes alone)* |
+| `goob4-p4b-deep-vs-p3reg-stc` (`[0, 3]`, `book_test.epd`) | `5+0.05`, 1T, 32 MB, conc 8 | 2,764 | 641 - 737 - 1,386 | 48.26% | **−12.07 ± 7.27** | LLR −2.96, LOS 0.06% | **Rejected (H0)** |
+
+`goob4-p4b-deep-vs-p3reg-10kn` Ptnml(0-2): `[12, 26, 61, 33, 18]`, `nElo +28.68 ± 39.32`, `DrawRatio 40.67%`, `WL/DD 4.08`, elapsed `00:00:34`.
+`goob4-p4b-deep-vs-p3reg-stc` Ptnml(0-2): `[33, 373, 647, 315, 14]`, `nElo −21.52 ± 12.95`, `DrawRatio 46.82%`, `PairsRatio 0.81`, `WL/DD 0.85`, `LLR -2.96 (-100.5%)`, elapsed `01:22:17`. Across the PGN (`155,266` vs `155,287` moves), `NEW` averaged `16.074` plies vs `BASE` `16.603` (`-0.529` plies at `127.06ms` vs `125.15ms` move time).
+
+**Decision:** **REJECTED on time (H0 at STC); NOT accepted.** Although SCReLU Deep achieved the best validation MSE in GOOB history (`-13.0%` `val.bin`) and `+22.03 ± 30.36` Elo at fixed `10k` nodes, the `-31.0%` NPS hit (`-0.529` plies at `5+0.05`) outweighed its eval gain. Code reverted from `main` (archived locally on unmerged branch `nnue/phase4b-deep-head`).
+
+---
+
+## GOOB 4 Phase 4D: Dual-Net (`L1 = 128` Small Net + `p4b-deep` Big Net) (2026-12-23)
+
+Tested pairing a fast single-layer small net (`(768x4 -> 128)x2 -> 1x8` SCReLU, `NNUE_DUAL=1` with lazy Big-Net gating on `|smallEval| < DualThreshold`) with `goob4_p4b_deep_8B` to try to recover the `-31.0%` NPS penalty.
+
+* **Small net (`tools/nnue_project/checkpoints/goob4_p4d_small128_4B`):** `4B` samples (`244,140` steps, `762.46s` / `12m 43s`, avg `5,246,163 pos/s`), `790,848` bytes, `clamped=0`, `max|q_out_w|=127`, `acc_bound=[-14384, 8958]`, `val.bin=0.004978`, `val_gen3=0.005252 (eval 0.003389)`, `val_gen4=0.005802`, `val_gen5=0.005851`, calib `val_gen3 ratio=0.9581 slope=0.8841 corr=0.9530`.
+* **Verification:** NEON vs scalar exact on `5/5` FENs & `bench 10` at `DualThreshold=0, 250, 4000`; `4000` matched standalone `p4b-deep` (`451,830` / `793,752`); dual-aware incremental test `14/14` (`2,991` plies, `0` mismatches) at `250` and `4000`.
+* **Threshold sweep (`bench.py 12` vs `p3-reg` `2,808,615` nps & `300g` `10k`-node diagnostics, `1T`, `32 MB`, `book_test.epd`):**
+
+| `DualThreshold` | NPS vs `p3-reg` | `10k`-Node Games | W - L - D | Score | Elo | LOS | Log |
+| ---: | :---: | ---: | :---: | ---: | :---: | ---: | :--- |
+| `0` *(small128 alone)* | `4,584,783` (`+63.24%`) | 300 | 37 - 188 - 75 | 24.83% | **−192.40 ± 36.33** | 0.00% | `goob4-p4d-th0-10kn.log` |
+| `100` | *(contended)* | 300 | 74 - 144 - 82 | 38.33% | **−82.59 ± 31.71** | 0.00% | `goob4-p4d-th100-10kn.log` |
+| `150` | `2,577,226` (`−8.24%`) | 300 | 80 - 118 - 102 | 43.67% | **−44.25 ± 30.90** | 0.22% | `goob4-p4d-th150-10kn.log` |
+| `200` | `2,316,007` (`−17.54%`) | 300 | 80 - 99 - 121 | 46.83% | **−22.03 ± 28.21** | 6.20% | `goob4-p4d-th200-10kn.log` |
+| `250` | `2,354,541` (`−16.17%`) | 300 | 98 - 115 - 87 | 47.17% | **−19.71 ± 30.21** | 9.94% | `goob4-p4d-th250-10kn.log` |
+| `300` / `400` / `600` / `4000` | `−21.69%` / `−24.81%` / `−31.63%` / `−30.73%` | — | — | — | — | — | *(NPS only)* |
+
+**Decision:** **REJECTED / CLOSED (diagnostic).** STC SPRT was skipped because static `|smallEval| >= 150..250` gating with the `−192` Elo `L1=128` net forfeited ~`42` Elo/node (`+22.03 -> −19.71`) while still running the Big Net on most middlegame nodes (`−16.17%` NPS). Code reverted from `main` (archived locally on unmerged branch `nnue/phase4b-deep-head`).
+
+---
+
+## GOOB 4 Phase 4B-v2: Pairwise Deep Head (`goob4_p4b_pwdeep_8B_r2`) (2026-12-23 to 2026-12-24)
+
+Evaluated Stockfish-19-style `(768x4 -> 1024)x2 -> 1024 -> 16 -> 32 -> 1 x 8 + L2[15]` linear skip (`--arch deep-pairwise`, `NNUE_DEEP=1 NNUE_PAIRWISE=1 NNUE_DUAL=0`, `GOOBNNUE` v4 `flags=7`, `6,434,896` bytes) to halve the `L1 -> L2` matmul size (`256` chunk-4 groups instead of `512`).
+
+* **Run:** `tools/nnue_project/checkpoints/goob4_p4b_pwdeep_8B_r2` *(earlier `goob4_p4b_pwdeep_8B` was interrupted at ~20k steps before first save by a server restart and left untouched)*
+* **Dataset & Recipe:** `tools/nnue_project/data_goob4/full_li231m_sp150m.bin` (`381,285,131` records), exact Run D recipe (`8,000.00M` samples, `488,281` steps, `11,624.94s` / `3h 13m 45s`, avg `688,175 pos/s`, `save_every=15000`, `seed=42`).
+* **Final Validation MSE (`step 488,281`):** `train_loss=0.003857`, `val.bin=0.003380` (**`-10.8%`** vs `p3-reg`'s `0.003791`), `val_gen3=0.003882 (eval 0.002617)`, `val_gen4=0.004147 (eval 0.002537)`, `val_gen5=0.004148 (eval 0.002614)`.
+* **Weights, Export & Quantization:** `ft_rms=0.1783`, `ft_b_mean=-0.0917`, `ft_b_rms=0.2594`, `l1w=0.1980(0.992)`, `l2w=0.6866(7.283)`, `l3w=0.4695(2.346)`. Exported `quantised.bin` (`6,434,896` bytes, trailer `v=4 flags=7 K=4 L1=1024 OB=8 L2=16 L3=32`): `clamped=0 l1w_clamped=0`, `max|q_l1w|=127` (sat `445/131,072 = 0.340%`), `max|q_l2w|=466`, `max|q_l3w|=150`, `acc_bound=[-12369, 15413]`.
+* **Float-vs-Quant, Sparsity & Calibration (`n=1,000`):**
+  * Float-vs-quant (`r2/val_gen3.bin`): `bias=-2.715 cp | MAE=8.904 cp | RMSE=12.205 cp | max|err|=70.567 cp`.
+  * Sparsity (`r2/val_gen3.bin`): `act=21.74% (222.6/1024)`, `nnz4=61.53% (157.5/256)` (`35.7%` fewer active chunk-4 groups than `p4b-deep`'s `244.9`).
+  * Calibration: `val_gen3` `ratio=0.9486 slope=0.9098 corr=0.9591`; `val.bin` `ratio=0.8018 slope=0.6788 corr=0.8466`; `val_gen4` `ratio=0.9028 slope=0.8746 corr=0.9689`; `val_gen5` `ratio=0.9000 slope=0.8699 corr=0.9665`.
+* **Correctness & NPS:** NEON vs scalar exact (`5/5` FENs + Mirrored/H-Mirrored: `24, 41, 50, 2, -270`; `bench 10 = 456,102` nodes), `test_incremental` (`14/14`, `2,991` plies, `0` mismatches), `perft 4` (`197,281`), mate-in-1 (`d1d8`, `126` nodes), deterministic `ucinewgame` search. Paired `bench.py 12` (5 alternating pairs vs `GOOB-4-p3-reg`; note host had background load affecting absolute NPS proportionally): mean `571,522` vs `709,993` (**`ratio=0.8050`, `-19.50%`**; median `583,990` vs `715,627`, `-18.39%`; `685,021` vs `671,259` nodes). Built-in `bench 12`: `1,624,767` nodes (`532,187` nps) vs `1,403,557` nodes (`690,387` nps, `ratio=0.7708`, `-22.92%`).
+
+| Run | TC / Nodes | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-p4b-pwdeep-vs-p3reg-10kn` (diag) | `10,000` nodes, 1T, 32 MB | 300 | 104 - 103 - 93 | 50.17% | **+1.16 ± 28.50** | LOS 53.18% | Even per node |
+| `goob4-p4b-pwdeep-vs-p3reg-stc` (`[0, 3]`, `book_test.epd`) | `5+0.05`, 1T, 32 MB, conc 8 | 3,604 | 894 - 990 - 1,720 | 48.67% | **−9.26 ± 6.52** | LLR −2.96, LOS 0.27% | **Rejected (H0)** |
+
+`goob4-p4b-pwdeep-vs-p3reg-10kn` Ptnml(0-2): `[12, 32, 59, 37, 10]`, `nElo +1.60 ± 39.32`, `DrawRatio 39.33%`, `WL/DD 3.92`, elapsed `00:01:54`.
+`goob4-p4b-pwdeep-vs-p3reg-stc` Ptnml(0-2): `[68, 423, 866, 427, 18]`, `nElo −16.11 ± 11.34`, `DrawRatio 48.06%`, `PairsRatio 0.91`, `WL/DD 0.99`, `LLR -2.96 (-100.4%)`, elapsed `01:47:29`, `NEW` had `2` timeouts and `0` crashes. Across the PGN (`202,180` vs `202,186` moves), `NEW` averaged `16.115` plies vs `BASE` `16.294` (`-0.179` plies at `126.62ms` vs `125.76ms` move time).
+
+**Decision:** **REJECTED (H0 at STC).** Pairwise Deep recovered `11.5` pp of NPS (`-31.0% -> -19.5%`) and cut depth loss by two-thirds (`-0.529 -> -0.179` plies), beating `p4b-deep` by `+2.8` Elo at STC, but compressing `2048 -> 1024` inputs via pairwise at `L1=1024` lost most of `p4b-deep`'s per-node gain (`+22.03 -> +1.16` Elo at `10k` nodes). Code reverted from `main` (archived locally on unmerged branch `nnue/phase4b-deep-head`); **`GOOB-4-p3-reg`** remains the accepted production net.
