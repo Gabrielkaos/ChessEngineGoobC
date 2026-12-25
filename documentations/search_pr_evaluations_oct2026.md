@@ -1318,7 +1318,7 @@ Tested against `GOOB-4-smp-base` (`main` `c31b63e`, `bench.py 12 = 671,259` node
   * **Result:** **`794` games (`219W - 160L - 415D`, `53.72%`, `DrawRatio 51.64%`, `PairsRatio 1.82`)**, Ptnml `[1, 67, 205, 120, 4]` (`WL/DD 0.80`).
   * **Elo:** **`+25.86 ± 12.15` Elo** (`nElo +51.67 ± 24.17`), **`LOS 100.00%`**.
   * **SPRT:** **`LLR: +2.96 (100.7%) (-2.94, 2.94) [0.00, 5.00]` -> H1 ACCEPTED** (`32m 37s`).
-* **Verdict:** **Accepted on `opt/phase5-hotpath-nps` (ready to merge to `main`).**
+* **Verdict:** **Accepted & merged on `main` (`1fc4e0b`).**
 
 ---
 
@@ -1358,7 +1358,7 @@ Tested against `GOOB-4-smp-base` (`main` `c31b63e`, `bench.py 12 = 671,259` node
 32. `search/good-noisy-chist-see`: Gate `STAGE_GOOD_NOISY` (`NORMAL_PICKER`) SEE threshold on pure capture history `MAX(-160, -chist / 32)` (-22.1% depth-12 nodes, +3.94 ± 3.08 Elo, `gainer` `[0, 3]` H1 accepted, LLR `+2.97` in 13,920 games, `99.40%` LOS).
 33. `fix/tt-fmr-mate-downgrade`: Downgrade unreachable 50-move mate and Syzygy TB scores in `valueFromTT()` to `±(TB_WIN_VALUE - MAXDEPTH - 1)` (+2.48 ± 4.26 Elo, `nonreg` `[-3, 1]` H1 accepted, LLR `+2.95` in 7,282 games, `87.34%` LOS).
 34. `tm/pr1-correctness-overhead` *(Round 58, merged on `main`, `a17c5a0`)*: 64-bit TM arithmetic, `movestogo == 0` guard on sub-second `centiMTG`, default `Move Overhead = 10` ms, removal of sudden-death `minOpt` floor, and main-thread 512-node `checkUp()` (+29.36 ± 10.27 Elo in `6+0.06` H1 accepted, LLR `+2.95`; +1.92 ± 4.34 Elo in `30+0.3` `LLR +2.37` at 5,438 games, accepted by user; 0 timeouts vs 8 on `BASE` in `3+0`; +8.34 ± 16.22 Elo in `40/10`).
-35. `opt/phase5-hotpath-nps` *(Round 66, branch ready to merge)*: 100% node-identical hot-path optimizations (`rootNode`-first `UciCurrMoveTime` guard, `NOINLINE nnue_eval_fresh`, NEON accumulator/Finny kernels + 16/32-wide unrolled forward/fused kernels, `mp_getBestIndex` register hoist + `STAGE_GENERATE_QUIET` cleanup, packed `S_MAGIC` bitboards, SEE `bb & -bb` / `SEEPieceValues[pt]`): **`+19.91%` / `+19.64%` paired NPS**, **`+25.86 ± 12.15` Elo** (`LOS 100.00%`, `LLR +2.96` H1 accepted in `794`g at `5+0.05`).
+35. `opt/phase5-hotpath-nps` *(Round 66, merged on `main`, `1fc4e0b`)*: 100% node-identical hot-path optimizations (`rootNode`-first `UciCurrMoveTime` guard, `NOINLINE nnue_eval_fresh`, NEON accumulator/Finny kernels + 16/32-wide unrolled forward/fused kernels, `mp_getBestIndex` register hoist + `STAGE_GENERATE_QUIET` cleanup, packed `S_MAGIC` bitboards, SEE `bb & -bb` / `SEEPieceValues[pt]`): **`+19.91%` / `+19.64%` paired NPS**, **`+25.86 ± 12.15` Elo** (`LOS 100.00%`, `LLR +2.96` H1 accepted in `794`g at `5+0.05`).
 
 
 **Removed again in Round 17 (ablation):** the gives-check LMR deduction from item 12 and the capture futility pruning from item 4, together with Surprise-SRD, the TT research-margin cutoff and history extensions, which predate this report.
