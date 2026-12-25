@@ -1335,6 +1335,23 @@ Seven follow-up micro-optimizations were profiled and tested on `opt/phase5-pass
 
 ---
 
+## 67.6. Round 67: Phase 2 PR 2 — Lazy SMP Worker Depth-Skip Diversification & Depth-Weighted Voting (`smp/worker-diversification`, December 25, 2026)
+
+* **Baseline:** `tools/sprt/bin/GOOB-4-p5p1-base` (`main` `b4ea323`, exact `671,259` / `1,403,557` nodes).
+* **Changes:** Added Stockfish/Berserk-style `shouldSkipDepth()` helper skipping (`skipSize`/`skipPhase` tables + `completed >= activeThreads / 2` atomic `voteDepth` check), atomic `voteDepth` publication/reset in `StartSearch()`/`setupWorkerData()`, and `voteDepth`-multiplied vote weighting in `get_best_thread_idx()`.
+* **Correctness & `4T` Scaling Diagnostic (3 alternating passes, `go movetime 1000`, `Hash=64MB`):**
+  * `1T` bit-identical (`671,259` / `1,403,557`), `perft 4 = 197,281`, TT `7/7`, `eval 23/23/23`, `4T go depth 12` clean stop & multi-move stability OK.
+  * `BASE 4T`: `avg_depth = 21.75`, `avg_nps = 11,797,132`.
+  * `NEW 4T`: `avg_depth = 22.92` (**`+1.17` plies**), `avg_nps = 11,648,599` (`-1.26%` NPS).
+* **`4T` SPRT (`tools/sprt/logs/smp_worker_div_4t.log`):**
+  * **Conditions:** `fastchess`, `TC=10+0.1`, `Threads=4`, `Hash=64MB`, `concurrency=2`, `book=tools/book.epd`, `SPRT [0.00, 5.00]` (`logistic`, `alpha=beta=0.05`).
+  * **Result:** **`1,102` games (`244W - 284L - 574D`, `48.19%`, `DrawRatio 54.45%`, `PairsRatio 0.72`)**, Ptnml `[0, 146, 300, 104, 1]` (`WL/DD 0.85`).
+  * **Elo:** **`-12.62 ± 9.81` Elo** (`nElo -26.42 ± 20.51`), `LOS 0.58%`.
+  * **SPRT:** **`LLR: -2.96 (-100.6%) (-2.94, 2.94) [0.00, 5.00]` -> H0 ACCEPTED** (`4h 40m 37s`).
+* **Analysis & Verdict:** **Rejected (H0 accepted) and reverted cleanly to `main` (`b4ea323` / `f162309`).** Despite raising reported `4T` search depth by `+1.17` plies in 1s probes, aggressive depth-skipping + `completed >= activeThreads / 2` on only 4 threads left helpers jumping over depths with colder TT/aspiration windows, and multiplying votes by `voteDepth` let a single deeper-skipping helper outvote multiple agreeing siblings.
+
+---
+
 ## 68. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
