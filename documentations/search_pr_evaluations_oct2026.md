@@ -1276,7 +1276,22 @@ Tested against `GOOB-4-p1-base` (`main` `5f56c87`, `bench.py 12 = 671,259` nodes
 
 ---
 
-## 67. Summary of All Merged Features on `main`
+## 67. Round 65: Selective Per-Thread Hot History Tables (`smp/selective-hot-tables`) (December 24–25, 2026)
+
+Tested against `GOOB-4-smp-base` (`main` `c31b63e`, `bench.py 12 = 671,259` nodes, built-in `bench 12 = 1,403,557` nodes):
+
+| Branch / Experiment | Status | Games | Record (W - L - D) | Score | Elo Diff | LLR | Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`smp/selective-hot-tables`** | **REVERTED** | 6,040 *(6,076 finished)* | 1,454 - 1,499 - 3,087 | 49.63% | **-2.59 ± 4.38** | -2.45 (-83.3%) | **Rejected (Stopped at 6,040g) & Reverted** |
+
+* **Changes (`src/board.h`, `src/board.c`, `src/search.h`, `src/search.c`, `src/history.h`, `src/history.c`, `src/movepicker.c`):** Moved only the small hot move-ordering tables — `chist` (`15 KB`), `histtable` (`64 KB`), and `cmtable` (`3 KB`), `82 KB` total — out of `S_SHARED_TABLES` into `S_SEARCH_THREAD` **after `nnue_cache`** so `setupWorkerData()` preserves each worker's tables across moves, with `ResetThreadPoolHistories()` clearing all workers inside `resetContinuationTable()`. Kept `continuation`, `pawnHist`, and all 4 correction history tables shared across threads.
+* **Correctness & NPS Scaling:** Zero warnings (`native` & `datagen`), TT `7/7` PASS, `perft 4 = 197,281`, `eval` symmetry `23/23/23`, and `1T` `bench.py 12 = 671,259` / built-in `bench 12 = 1,403,557` bit-identical to baseline. Paired alternating NPS vs `GOOB-4-smp-base`: `1T bench.py 12` `+2.90%` (`746,308` vs `725,252`); `Hash=64`, `startpos`, `movetime 1500`: `1T` `+1.30%`, `2T` `+1.20%`, **`4T` `+6.10%`** (`2,821,571` vs `2,659,419`), `8T` `+1.47%` *(note host had background CPU load affecting absolute NPS proportionally)*.
+* **Match:** `THREADS=4 HASH=64 BOOK="$PWD/tools/book.epd" MODE=gainer ELO0=0 ELO1=3 ROUNDS=10000 tools/sprt/run_sprt.sh tools/sprt/bin/GOOB-4-smp-hot tools/sprt/bin/GOOB-4-smp-base goob4-smp-hot-4t 10+0.1 2`, gainer SPRT `[0.00, 3.00]` logistic, `fastchess` pentanomial, `10+0.1`, `4` threads, `64 MB` hash, `2` concurrent games. Stopped by user at **`6,040` logged games** (`6,076` finished): `nElo -5.18 ± 8.76`, `LOS 12.34%`, `DrawRatio 51.75%`, `PairsRatio 0.94`, `Ptnml(0-2): [10, 740, 1563, 699, 8]`, `WL/DD Ratio 0.90`, `LLR -2.45 (-83.3%)`. Log: `tools/sprt/logs/goob4-smp-hot-4t.log`.
+* **Analysis & Verdict:** **Rejected (stopped at 6,040g, `LLR -2.45`) and reverted cleanly to `main` (`c31b63e`).** Keeping `pawnHist` and correction tables shared eliminated most of Round 55's `-16.81` Elo working-set penalty and delivered `+6.10%` `4T` NPS, yet losing cross-thread sharing of `histtable`/`chist`/`cmtable` on Apple M5 unified memory still came out slightly negative (`-2.59 ± 4.38` Elo).
+
+---
+
+## 68. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
 2. `search/probcut-tt`: ProbCut refutation check against TT and cutoff hash storage.
@@ -1320,7 +1335,7 @@ Tested against `GOOB-4-p1-base` (`main` `5f56c87`, `bench.py 12 = 671,259` nodes
 
 ---
 
-## 68. Closing Instructions for GitHub PRs
+## 69. Closing Instructions for GitHub PRs
 
 For each rejected PR on GitHub:
 - `search/tt-value-as-eval`
