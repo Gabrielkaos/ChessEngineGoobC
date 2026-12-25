@@ -1320,6 +1320,19 @@ Tested against `GOOB-4-smp-base` (`main` `c31b63e`, `bench.py 12 = 671,259` node
   * **SPRT:** **`LLR: +2.96 (100.7%) (-2.94, 2.94) [0.00, 5.00]` -> H1 ACCEPTED** (`32m 37s`).
 * **Verdict:** **Accepted & merged on `main` (`1fc4e0b`).**
 
+### Phase 5 Pass 2 Screening (Dropped — `< +3%` NPS Gate, Reverted to `main` `b4ea323`)
+
+Seven follow-up micro-optimizations were profiled and tested on `opt/phase5-pass2-nps` against frozen `tools/sprt/bin/GOOB-4-p5p1-base` (`b4ea323`); none cleared the `+3%` NPS gate for a dedicated SPRT, so all were reverted cleanly:
+* **Opt 5a (NEON 4-wide `mp_getBestIndex`, d12 5r):** `bench` `-1.10%` (`med -0.47%`), `bench.py` `-0.61%` (`med -0.52%`) — vector-to-GPR transfer overhead hurt small move lists.
+* **Opt 5a-scalar2x (2-way unrolled scalar `mp_getBestIndex`, d12 5r):** `bench` `-0.86%` (`med -0.24%`), `bench.py` `-0.51%` (`med -0.51%`).
+* **Opt 5c (recover `chist` from `moveScore` in `STAGE_GOOD_NOISY`):** broke exact node identity (`e2a6` `40,983 → 66,634`) because child searches update `pos->shared->chist` between `STAGE_GENERATE_NOISY` and `STAGE_GOOD_NOISY`.
+* **Opt 5b+5c(inline chist) (`s_zeroContSlice` + hoisted `lowPlyTable` + inline `chistTable`, d12 5r):** `bench` `-0.96%` (`med -0.23%`), `bench.py` `-0.10%` (`med +0.00%`).
+* **Opt 6a (`nnue_forward_neon` split `i += 32` `ldp` loops, d12 5r):** `bench` `-0.76%` (`med +0.00%`), `bench.py` `+0.00%` (`med +0.00%`).
+* **Opt 6b (multi-ply pure-incremental fusion in `nnue_eval()`, `test_incremental` `14/14`):** d12 `+0.84%` / `+0.93%`, d14 (5r) `bench` `+1.64% ± 2.42%` (`med +0.59%`), `bench.py` `-0.39% ± 1.55%` (`med -1.04%`).
+* **Opt 8a (`ProbeTTEntry` `smp_key == test_key && data`, TT `7/7`):** vs Opt 6b d12 (5r) `bench` `+1.27%` (`med +0.47%`), `bench.py` `-0.71%` (`med -0.51%`).
+* **Opt 7 (early `prefetchTT` inside `makeMoveImpl()`):** d14 (5r) `bench` `+0.16% ± 2.29%` (`med +0.29%`), `bench.py` `+1.12% ± 0.66%` (`med +1.06%`, 5/5 rounds positive) — real but small (`< +3%` gate; reverted to keep `main` clean).
+* **Informational Clang PGO (`make -C src pgo` on M5, d14 3r):** **`+1.72% ± 2.99%` (`med +1.18%`)** on `bench`, **`+1.13% ± 0.86%` (`med +1.26%`)** on `bench.py` vs non-PGO `Opt 7-native` (release builds can use `make pgo` for a free `~+1.1–1.7%` NPS).
+
 ---
 
 ## 68. Summary of All Merged Features on `main`
