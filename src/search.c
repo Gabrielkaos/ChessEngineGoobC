@@ -782,7 +782,8 @@ int AlphaBeta(int alpha,int beta,int depth,S_BOARD *pos,S_SEARCHINFO *info, S_PV
         Legal++;
 
         //uci report the current move
-        if(threadNum==0 && !info->silent)if((getTimeMs()-info->starttime)>UciCurrMoveTime && rootNode)UciReportCurrentMove(depth,moveInLoop,Legal);
+        if(rootNode && threadNum==0 && !info->silent && (getTimeMs()-info->starttime)>UciCurrMoveTime)
+            UciReportCurrentMove(depth,moveInLoop,Legal);
 
         if(!info->bruteForceMode){
             if (singular) {
@@ -1092,8 +1093,7 @@ int StaticExchangeEvaluation(S_BOARD *pos,int move,int threshold){
             if (bb) break;
         }
 
-        nextVictim = MAKE_PIECE(colour, pt);
-        occupied ^= (1ull << LSBINDEX(bb));
+        occupied ^= (bb & (0ULL - bb));
 
         if (pt == PAWN || pt == BISHOP || pt == QUEEN){
             attackers |= get_bishop_attacks(to,occupied) & bishops;
@@ -1107,7 +1107,7 @@ int StaticExchangeEvaluation(S_BOARD *pos,int move,int threshold){
 
         colour = !colour;
 
-        balance = -balance - 1 - SEEPieceValues[nextVictim];
+        balance = -balance - 1 - SEEPieceValues[pt];
 
         if (balance >= 0) {
             if (pt == KING && (attackers & pos->byColorBB[colour])){

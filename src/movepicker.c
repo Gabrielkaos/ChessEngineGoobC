@@ -15,10 +15,16 @@ static inline int piece_mvv_lva_val(int pt) {
     return (pt >= 0 && pt <= 5) ? vals[pt] : 0;
 }
 
-static int mp_getBestIndex(S_MOVE *moves, int lo, int count){
+static inline int mp_getBestIndex(const S_MOVE *moves, int lo, int count){
     int best = lo;
-    for(int i = lo + 1; i < lo + count; ++i)
-        if(moves[i].score > moves[best].score) best = i;
+    int bestScore = moves[lo].score;
+    for(int i = lo + 1; i < lo + count; ++i){
+        int s = moves[i].score;
+        if(s > bestScore){
+            bestScore = s;
+            best = i;
+        }
+    }
     return best;
 }
 
@@ -324,9 +330,14 @@ int selectNextMove(S_MOVEPICKER *mp, S_BOARD *pos, int skipQuiets){
                         checkSquares[p_queen]  = bishopChecks | rookChecks;
                     }
 
-                    int fm, cm;
                     ContHistSlice contSlices[CONT_HIST_SLOTS];
                     getContHistSlices(pos, contSlices);
+                    const int16_t (*c0)[64] = contSlices[0];
+                    const int16_t (*c1)[64] = contSlices[1];
+                    const int16_t (*c2)[64] = contSlices[2];
+                    const int16_t (*c3)[64] = contSlices[3];
+                    const int16_t (*histSide)[2][64][64] = pos->shared->histtable[pos->side];
+                    const U64 threats = mp->threats;
                     int pawnIdx = pawnHistIndex(pos);
                     const int16_t (*pawnTable)[64] = pos->shared->pawnHist[pawnIdx];
                     const int16_t (*lowPlyTable)[64] = (pos->ply < LOWPLY_HIST_SLOTS) ? pos->search->lowPlyHistory[pos->ply] : NULL;
@@ -338,29 +349,44 @@ int selectNextMove(S_MOVEPICKER *mp, S_BOARD *pos, int skipQuiets){
                         int from = FROMSQ(move);
                         int to = TOSQ(move);
                         int pType = PTYPE_OF(pos->pieces[from]);
-                        
+                        U64 fromBB = 1ULL << from;
+                        U64 toBB   = 1ULL << to;
+                        int threatFrom = (threats & fromBB) ? 1 : 0;
+                        int threatTo   = (threats & toBB)   ? 1 : 0;
+
                         // quiet score: butterfly + continuation histories plus the
                         // shared pawn-structure history (Stockfish: 2 * pawn_entry)
-                        mp->list->moves[i].score = getHistoryFast(pos, move, &fm, &cm, mp->threats, contSlices)
-                                                 + 2 * pawnTable[pType][to];
+                        int score = histSide[threatFrom][threatTo][from][to]
+                                  + 2 * pawnTable[pType][to];
+                        if(c0) score += c0[pType][to];
+                        if(c1) score += c1[pType][to];
+                        if(c2) score += c2[pType][to];
+                        if(c3) score += c3[pType][to];
 
                         // low-ply history boost near the root, fading out with ply
-                        if(lowPlyTable)
-                            mp->list->moves[i].score += 8 * lowPlyTable[pType][to] / lowPlyDiv;
-                                  
+                        if(lowPlyTable){
+                            int lpv = lowPlyTable[pType][to];
+                            if(lowPlyDiv == 1)      score += 8 * lpv;
+                            else if(lowPlyDiv == 2) score += 4 * lpv;
+                            else if(lowPlyDiv == 4) score += 2 * lpv;
+                            else                    score += (8 * lpv) / lowPlyDiv;
+                        }
+
                         // penalty for moving to a square threatened by a lesser piece
                         // or bonus for escaping an attack by a lesser piece.
-                        int v = QuietThreatMul * (((mp->threatByLesser[pType] & (1ULL << from)) ? 1 : 0) - 
-                                      ((mp->threatByLesser[pType] & (1ULL << to))   ? 1 : 0));
-                        mp->list->moves[i].score += SEEPieceValues[basePiece + pType] * v;
+                        U64 lesser = mp->threatByLesser[pType];
+                        int v = QuietThreatMul * (((lesser & fromBB) ? 1 : 0) -
+                                                  ((lesser & toBB)   ? 1 : 0));
+                        score += SEEPieceValues[basePiece + pType] * v;
 
                         // Direct check bonus: if the move gives direct check and doesn't blunder material
-                        if(checkSquares[pType] & (1ULL << to)){
-                            if(!(mp->threats & (1ULL << to)) ||
-                               (!(mp->threatByLesser[pType] & (1ULL << to)) && StaticExchangeEvaluation(pos, move, 0))){
-                                mp->list->moves[i].score += QuietCheckBonus;
+                        if(checkSquares[pType] & toBB){
+                            if(!threatTo || (!(lesser & toBB) && StaticExchangeEvaluation(pos, move, 0))){
+                                score += QuietCheckBonus;
                             }
                         }
+
+                        mp->list->moves[i].score = score;
                     }
                 }
             }

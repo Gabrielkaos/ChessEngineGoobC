@@ -24,7 +24,9 @@ GOOB 3 gained **+504.3 ± 48.5 Elo** over GOOB 2.1 (`451W–3L–46D`, 500 games
 >   - **Step 4D Tested & Rejected (diagnostic):** `L1=128` small net (`4B`, `-192.40` Elo standalone) + `p4b-deep` static dual-net gating (`DualThreshold=150..250`) regressed to `-44.25 .. -19.71` Elo at `10k` nodes while keeping `-8.2% .. -16.2%` NPS; STC skipped. Reverted from `main` (archived locally on `nnue/phase4b-deep-head`).
 >   - **Step 4D-v2 Tested & Rejected:** Search-window dual-net gating in `src/search.c` (`DualMode=0/1/2`, TT/corrhist protected) preserved per-node strength (`+25.52 ± 27.90` at `m2/t200`, `+44.25 ± 29.47` at `m1/t250`) and cut depth loss to `-0.162` plies, but `m2/t200` (`-24.18%` NPS) hit H0 at `5+0.05` in `3,444` games (`840W-935L-1,669D`, **`-9.59 ± 6.60` Elo**, `LLR -2.97`). Archived locally on `nnue/phase4d-window-dual`.
 >   - **Accepted baseline:** `GOOB-4-p3-reg` remains the promoted production net (`src/weights/quantised.bin`).
-> - **Phase 5 (Post-net SPSA `full4`, NPS profiling, cross-platform GOOB 4 verification):** Pending
+> - **Phase 5 (Post-net SPSA `full4`, NPS profiling, cross-platform GOOB 4 verification):**
+>   - **Hot-Path NPS Profiling & Micro-Optimizations — H1 Accepted (`opt/phase5-hotpath-nps`, Round 66):** 100% node-identical speedups (`rootNode`-first `UciCurrMoveTime`, `NOINLINE nnue_eval_fresh`, NEON accumulator/Finny + 16/32-wide unrolled forward/fused kernels, `mp_getBestIndex` register hoist + quiet-scoring cleanup, packed `S_MAGIC`, SEE `bb & -bb` / `SEEPieceValues[pt]`): **`+19.91% ± 3.89%` (`bench 12`) / `+19.64% ± 2.74%` (`bench.py 12`) paired NPS** vs `GOOB-4-smp-base`, **`+25.86 ± 12.15` Elo** (`794`g, `219W-160L-415D`, `53.72%`, `LOS 100.00%`, `LLR +2.96` H1 accepted at `5+0.05`, `1T`, `Hash=64MB`, `book.epd`). Ready to merge to `main`.
+>   - **Remaining:** Cross-platform GOOB 4 release builds & verification matches (`GOOB 4 vs GOOB 3` STC/LTC/4T).
 
 ---
 
@@ -225,9 +227,9 @@ Every candidate below must pass:
 
 ### Phase 5: Post-Net Integration, Profiling & GOOB 4 Release
 1. **Full SPSA Retune (`full4`):** Re-tune all `src/tune.h` parameters (pruning, LMR, history, correction weights, TM) on the final GOOB 4 NNUE, then verify via STC and LTC SPRT.
-2. **NPS Profiling & Micro-Optimizations:**
-   * Profile `bench 12` (macOS Instruments / Linux `perf`) on `make pgo` builds.
-   * Check hot paths: ARM64 NEON accumulator updates / fused kernels in [`src/nnue_loader.h`](../src/nnue_loader.h), `computeMovePickerThreats()` in [`src/movepicker.c`](../src/movepicker.c), `StaticExchangeEvaluation()` in [`src/search.c`](../src/search.c), and `legal()` in [`src/makemove.h`](../src/makemove.h).
+2. **[Done — H1 Accepted (`opt/phase5-hotpath-nps`, Round 66)] NPS Profiling & Micro-Optimizations:**
+   * Profiled `bench 16` on Apple M5; implemented 100% node-identical optimizations in `src/search.c`, `src/nnue_loader.h`, `src/movepicker.c`, `src/attacks.h`, and `src/attacks.c`.
+   * Result: **`+19.91%` / `+19.64%` paired NPS**, **`+25.86 ± 12.15` Elo** (`794`g, `LLR +2.96`, `LOS 100.00%`, `5+0.05` `1T` `Hash=64MB`).
 3. **Cross-Platform Release Verification (matching [`GOOB_3_RELEASE_VERIFICATION.md`](GOOB_3_RELEASE_VERIFICATION.md)):**
    * Build and verify Linux x86-64 static universal, Windows x86-64 static universal, and macOS universal (`arm64` + `x86_64`).
    * Verify `test` (TT unit tests), `perft 4`, `eval` symmetry, `test_incremental`, `bench 12` cross-OS bit-identical determinism, and `qemu-x86_64` CPUID tiers.

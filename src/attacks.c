@@ -188,10 +188,8 @@ const int rook_relevant_bits[BOARD_NUMS_SQ]={
 
 U64 rook_attacks_table[ROOK_TABLE_SIZE];
 U64 bishop_attacks_table[BISHOP_TABLE_SIZE];
-int rook_offset[BOARD_NUMS_SQ];
-int bishop_offset[BOARD_NUMS_SQ];
-U64 bishop_masks[BOARD_NUMS_SQ];
-U64 rook_masks[BOARD_NUMS_SQ];
+S_MAGIC bishop_magics[BOARD_NUMS_SQ];
+S_MAGIC rook_magics[BOARD_NUMS_SQ];
 U64 knight_attacks[BOARD_NUMS_SQ];
 U64 pawn_attacks[BOTH][BOARD_NUMS_SQ];
 U64 king_attacks[BOARD_NUMS_SQ];
@@ -419,11 +417,8 @@ void initSliderPiecesAttacks(int bishop){
     int offset=0;
 
     for(sq=0;sq<64;sq++){
-        bishop_masks[sq]=bishop_attack_mask(sq);
-        rook_masks[sq]=rook_attack_mask(sq);
-
         //attack mask
-        U64 attack_mask=bishop ? bishop_masks[sq]:rook_masks[sq];
+        U64 attack_mask=bishop ? bishop_attack_mask(sq):rook_attack_mask(sq);
 
         //relevant bits
         int relevant_bits=COUNTBIT(attack_mask);
@@ -431,9 +426,18 @@ void initSliderPiecesAttacks(int bishop){
         //occupancy index
         int occupancy_index=(1<<relevant_bits);
 
-        //this square's slice of the packed table starts here
-        if(bishop) bishop_offset[sq]=offset;
-        else       rook_offset[sq]=offset;
+        //this square's packed magic entry and slice of the flat table
+        if(bishop){
+            bishop_magics[sq].attacks = &bishop_attacks_table[offset];
+            bishop_magics[sq].mask    = attack_mask;
+            bishop_magics[sq].magic   = bishop_magic_numbers[sq];
+            bishop_magics[sq].shift   = (unsigned)(64 - bishop_relevant_bits[sq]);
+        } else {
+            rook_magics[sq].attacks = &rook_attacks_table[offset];
+            rook_magics[sq].mask    = attack_mask;
+            rook_magics[sq].magic   = rook_magic_numbers[sq];
+            rook_magics[sq].shift   = (unsigned)(64 - rook_relevant_bits[sq]);
+        }
 
         for(index=0;index<occupancy_index;index++){
             U64 occupancy=set_occupancy(index,relevant_bits,attack_mask);

@@ -16,12 +16,15 @@
 #define ROOK_TABLE_SIZE 102400
 #define BISHOP_TABLE_SIZE 5248
 
-extern U64 rook_attacks_table[ROOK_TABLE_SIZE];
-extern U64 bishop_attacks_table[BISHOP_TABLE_SIZE];
-extern int rook_offset[BOARD_NUMS_SQ];
-extern int bishop_offset[BOARD_NUMS_SQ];
-extern U64 bishop_masks[BOARD_NUMS_SQ];
-extern U64 rook_masks[BOARD_NUMS_SQ];
+typedef struct {
+    const U64 *attacks;
+    U64 mask;
+    U64 magic;
+    unsigned shift;
+} S_MAGIC;
+
+extern S_MAGIC bishop_magics[BOARD_NUMS_SQ];
+extern S_MAGIC rook_magics[BOARD_NUMS_SQ];
 extern const U64 rook_magic_numbers[BOARD_NUMS_SQ];
 extern const U64 bishop_magic_numbers[BOARD_NUMS_SQ];
 extern const int bishop_relevant_bits[BOARD_NUMS_SQ];
@@ -34,47 +37,37 @@ extern U64 rook_pseudo_attacks[BOARD_NUMS_SQ];
 
 INLINE U64 get_bishop_attacks(int square, U64 occupancy){
     ASSERT(square >= 0 && square < BOARD_NUMS_SQ);
+    const S_MAGIC *m = &bishop_magics[square];
 #if defined(PEXT_ATTACKS)
-    return bishop_attacks_table[bishop_offset[square] + _pext_u64(occupancy, bishop_masks[square])];
+    return m->attacks[_pext_u64(occupancy, m->mask)];
 #elif defined(UNIVERSAL_BUILD) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
     if (__builtin_expect(g_use_pext, 1)) {
         uint64_t idx;
-        __asm__ ("pext %2, %1, %0" : "=r"(idx) : "r"(occupancy), "r"(bishop_masks[square]));
-        return bishop_attacks_table[bishop_offset[square] + idx];
+        __asm__ ("pext %2, %1, %0" : "=r"(idx) : "r"(occupancy), "r"(m->mask));
+        return m->attacks[idx];
     } else {
-        occupancy &= bishop_masks[square];
-        occupancy *= bishop_magic_numbers[square];
-        occupancy >>= 64 - bishop_relevant_bits[square];
-        return bishop_attacks_table[bishop_offset[square] + occupancy];
+        return m->attacks[((occupancy & m->mask) * m->magic) >> m->shift];
     }
 #else
-    occupancy &= bishop_masks[square];
-    occupancy *= bishop_magic_numbers[square];
-    occupancy >>= 64 - bishop_relevant_bits[square];
-    return bishop_attacks_table[bishop_offset[square] + occupancy];
+    return m->attacks[((occupancy & m->mask) * m->magic) >> m->shift];
 #endif
 }
 
 INLINE U64 get_rook_attacks(int square, U64 occupancy){
     ASSERT(square >= 0 && square < BOARD_NUMS_SQ);
+    const S_MAGIC *m = &rook_magics[square];
 #if defined(PEXT_ATTACKS)
-    return rook_attacks_table[rook_offset[square] + _pext_u64(occupancy, rook_masks[square])];
+    return m->attacks[_pext_u64(occupancy, m->mask)];
 #elif defined(UNIVERSAL_BUILD) && (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86))
     if (__builtin_expect(g_use_pext, 1)) {
         uint64_t idx;
-        __asm__ ("pext %2, %1, %0" : "=r"(idx) : "r"(occupancy), "r"(rook_masks[square]));
-        return rook_attacks_table[rook_offset[square] + idx];
+        __asm__ ("pext %2, %1, %0" : "=r"(idx) : "r"(occupancy), "r"(m->mask));
+        return m->attacks[idx];
     } else {
-        occupancy &= rook_masks[square];
-        occupancy *= rook_magic_numbers[square];
-        occupancy >>= 64 - rook_relevant_bits[square];
-        return rook_attacks_table[rook_offset[square] + occupancy];
+        return m->attacks[((occupancy & m->mask) * m->magic) >> m->shift];
     }
 #else
-    occupancy &= rook_masks[square];
-    occupancy *= rook_magic_numbers[square];
-    occupancy >>= 64 - rook_relevant_bits[square];
-    return rook_attacks_table[rook_offset[square] + occupancy];
+    return m->attacks[((occupancy & m->mask) * m->magic) >> m->shift];
 #endif
 }
 

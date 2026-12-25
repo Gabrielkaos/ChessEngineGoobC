@@ -1291,6 +1291,37 @@ Tested against `GOOB-4-smp-base` (`main` `c31b63e`, `bench.py 12 = 671,259` node
 
 ---
 
+## 67.5. Round 66: Phase 5 Hot-Path NPS Micro-Optimizations (`opt/phase5-hotpath-nps`, December 25, 2026)
+
+* **Baseline:** `tools/sprt/bin/GOOB-4-smp-base` (`main` `4cc451b`, `GOOB-4-p3-reg`, `bench.py 12 = 671,259` nodes, built-in `bench 12 = 1,403,557` nodes).
+* **Changes (100% node-identical across every step):**
+  1. **Opt 1 (`src/search.c:785`):** Moved `rootNode` check before `getTimeMs()` in the `UciCurrMoveTime` guard inside `AlphaBeta()` (eliminated `mach_absolute_time` + `_mach_boottime_usec` from `109` samples / `3.7%` to `0`).
+  2. **Opt 2a–c (`src/nnue_loader.h`):** Outlined cold uncached fallback into `NNUE_NOINLINE nnue_eval_fresh()` (shrinking `_nnue_eval` stack frame from 5.3 KB + `___chkstk_darwin` to 240B with no `___chkstk_darwin`); added explicit 16-register tiled NEON accumulator/Finny kernels (`nnue_acc_apply_neon`, `nnue_acc_apply_finny_neon`, `nnue_acc_1add_1sub_neon`, `nnue_acc_1add_2sub_neon`; `0` stack tile spills, `test_incremental` `14/14`); unrolled `nnue_forward_neon` (`i += 16`, 8 accumulators) and fused `nnue_acc_1add_{1,2}sub_forward_neon` (`i += 32`, 8 accumulators; `0` vector spills).
+  3. **Opt 3 (`src/movepicker.c`):** Hoisted `bestScore` into a register in `mp_getBestIndex()` (strict `>` tie-breaking preserved) and hoisted `c0..c3`, `histSide`, and `threats` in `STAGE_GENERATE_QUIET`, removing dead `fm`/`cm` writes and exact integer division for `lowPlyDiv` ∈ `{1, 2, 4}`.
+  4. **Opt 4 (`src/attacks.h`, `src/attacks.c`, `src/search.c`):** Packed `S_MAGIC` struct (`bishop_magics`, `rook_magics` bundling `attacks`, `mask`, `magic`, `shift`) replacing scattered lookup arrays, plus `occupied ^= (bb & (0ULL - bb))` and `SEEPieceValues[pt]` inside `StaticExchangeEvaluation()`.
+* **Paired NPS Breakdown (Apple M5, alternating rounds, exact `671,259` / `1,403,557` nodes):**
+
+| Step | Comparison | `bench 12` | `bench.py 12` |
+| :--- | :--- | ---: | ---: |
+| Opt 1 | vs `BASE` (d14, 3r) | `+0.27% ± 0.12%` (`med +0.24%`) | `+0.30% ± 1.14%` (`med +0.87%`) |
+| Opt 1+2a+2b | vs `BASE` (5r) | `+5.84% ± 1.60%` (`med +6.53%`) | `+6.70% ± 1.16%` (`med +6.70%`) |
+| Opt 2c (`nnue_forward_neon`) | vs Opt 2a+2b (5r) | `+0.25% ± 0.93%` (`med +0.62%`) | `+1.64% ± 1.36%` (`med +1.81%`) |
+| Opt 2c (`1add_{1,2}sub_fwd`) | vs Opt 2c1 (5r) | `+0.46% ± 0.37%` (`med +0.42%`) | `+0.46% ± 1.07%` (`med +0.90%`) |
+| Opt 3 (`movepicker.c`) | vs Opt 2all (5r) | **`+8.24% ± 0.88%` (`med +8.39%`)** | **`+9.50% ± 1.34%` (`med +9.85%`)** |
+| Opt 4 (`S_MAGIC` + SEE) | vs Opt 3 (5r) | `+0.64% ± 0.89%` (`med +0.91%`) | `+0.50% ± 1.18%` (`med +0.00%`) |
+| **Cumulative (Opt 1–4)** | **vs `BASE` (10r)** | **`+19.91% ± 3.89%` (`med +20.70%`)** | **`+19.64% ± 2.74%` (`med +19.99%`)** |
+
+* **Post-Opt `bench 16` Profile Shift (top-of-stack samples):** `mach_absolute_time` + `_mach_boottime_usec` `109 → 0`; `nnue_refresh_perspective` `260 → 140` (`-46%`); `StaticExchangeEvaluation` `173 → 112` (`-35%`); `selectNextMove` `480 → 368` (`-23%`); `nnue_eval` `204 → 179`; `nnue_acc_1add_1sub_forward` `336 → 284`; `nnue_acc_1add_2sub_forward` `300 → 273`.
+* **Correctness Suite:** `perft 4 = 197,281` (`3ms`), TT `test` `7/7`, `eval` symmetry `23/23/23`, `/tmp/test_incremental` `14/14` (`50` random games, `2,991` plies, `0` mismatches), `make -C src apple-silicon` clean zero-warning build (`671,259` / `1,403,557` nodes).
+* **STC SPRT (`tools/sprt/logs/phase5_hotpath_nps_stc.log`):**
+  * **Conditions:** `fastchess`, `TC=5+0.05`, `Threads=1`, `Hash=64MB`, `concurrency=6`, `book=tools/book.epd`, `SPRT [0.00, 5.00]` (`logistic`, `alpha=beta=0.05`).
+  * **Result:** **`794` games (`219W - 160L - 415D`, `53.72%`, `DrawRatio 51.64%`, `PairsRatio 1.82`)**, Ptnml `[1, 67, 205, 120, 4]` (`WL/DD 0.80`).
+  * **Elo:** **`+25.86 ± 12.15` Elo** (`nElo +51.67 ± 24.17`), **`LOS 100.00%`**.
+  * **SPRT:** **`LLR: +2.96 (100.7%) (-2.94, 2.94) [0.00, 5.00]` -> H1 ACCEPTED** (`32m 37s`).
+* **Verdict:** **Accepted on `opt/phase5-hotpath-nps` (ready to merge to `main`).**
+
+---
+
 ## 68. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).
@@ -1327,6 +1358,7 @@ Tested against `GOOB-4-smp-base` (`main` `c31b63e`, `bench.py 12 = 671,259` node
 32. `search/good-noisy-chist-see`: Gate `STAGE_GOOD_NOISY` (`NORMAL_PICKER`) SEE threshold on pure capture history `MAX(-160, -chist / 32)` (-22.1% depth-12 nodes, +3.94 ± 3.08 Elo, `gainer` `[0, 3]` H1 accepted, LLR `+2.97` in 13,920 games, `99.40%` LOS).
 33. `fix/tt-fmr-mate-downgrade`: Downgrade unreachable 50-move mate and Syzygy TB scores in `valueFromTT()` to `±(TB_WIN_VALUE - MAXDEPTH - 1)` (+2.48 ± 4.26 Elo, `nonreg` `[-3, 1]` H1 accepted, LLR `+2.95` in 7,282 games, `87.34%` LOS).
 34. `tm/pr1-correctness-overhead` *(Round 58, merged on `main`, `a17c5a0`)*: 64-bit TM arithmetic, `movestogo == 0` guard on sub-second `centiMTG`, default `Move Overhead = 10` ms, removal of sudden-death `minOpt` floor, and main-thread 512-node `checkUp()` (+29.36 ± 10.27 Elo in `6+0.06` H1 accepted, LLR `+2.95`; +1.92 ± 4.34 Elo in `30+0.3` `LLR +2.37` at 5,438 games, accepted by user; 0 timeouts vs 8 on `BASE` in `3+0`; +8.34 ± 16.22 Elo in `40/10`).
+35. `opt/phase5-hotpath-nps` *(Round 66, branch ready to merge)*: 100% node-identical hot-path optimizations (`rootNode`-first `UciCurrMoveTime` guard, `NOINLINE nnue_eval_fresh`, NEON accumulator/Finny kernels + 16/32-wide unrolled forward/fused kernels, `mp_getBestIndex` register hoist + `STAGE_GENERATE_QUIET` cleanup, packed `S_MAGIC` bitboards, SEE `bb & -bb` / `SEEPieceValues[pt]`): **`+19.91%` / `+19.64%` paired NPS**, **`+25.86 ± 12.15` Elo** (`LOS 100.00%`, `LLR +2.96` H1 accepted in `794`g at `5+0.05`).
 
 
 **Removed again in Round 17 (ablation):** the gives-check LMR deduction from item 12 and the capture futility pruning from item 4, together with Surprise-SRD, the TT research-margin cutoff and history extensions, which predate this report.
