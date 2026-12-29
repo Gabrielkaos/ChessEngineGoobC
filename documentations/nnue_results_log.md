@@ -635,3 +635,26 @@ Promoted **`goob4_p3_g7_full598m_k4_12B`** (`+9.57 ± 5.60` Elo over `GOOB-4-p5p
   * `perft 4`: `197,281` nodes; `test`: `7/7` TT tests passed; `eval` symmetry: `Eval:38 == Eval Mirrored:38 == Eval H-Mirrored:38`.
   * `tools/test_incremental.c` (compiled to temp `/tmp/test_incremental_mac` to keep tracked `tools/test_incremental` untouched): **`15/15` tests passed** (`50` random games, `2,991` plies, `0` mismatches, plus Finny cache invalidation reload against `quantised_goob4_p3_reg_old.bin`).
   * `tools/datagen --help`: verified Datagen v2/v3 CLI flags present.
+
+---
+
+## GOOB 4 Phase 4E: Wider Plain SCReLU (`L1 = 1536`, `K = 4`, `goob4_p4_g7_screlu1536_k4_12B`) (2026-12-29)
+
+Evaluated widening the plain SCReLU accumulator `(768x4 -> 1536)x2 -> 1x8` (`NNUE_HIDDEN_SIZE=1536 NNUE_KING_BUCKETS=4 NNUE_PAIRWISE=0`, `9,489,472` bytes) on the winning `597.7M` superset pool against **`GOOB-4-g7-k4-base`** (`goob4_p3_g7_full598m_k4_12B`, `L1=1024, K=4`).
+
+* **Run:** `tools/nnue_project/checkpoints/goob4_p4_g7_screlu1536_k4_12B`
+* **Dataset & Recipe:** `tools/nnue_project/data_goob4/full_li231m_sp367m_g7.bin` (`597,683,685` records), exact Run D / Option 2 recipe (`12,000.00M` samples, `732,421` steps, `20.08` epochs, `25,833.13s` / `7h 10m 34s`, avg `464,519 pos/s`, `pos_per_tg=1`, `lr=1e-3 -> 1e-5`, `warmup_frac=0.01`, `ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, `clip=1.98`, `cp_scale=base_cp_scale=engine_scale=400`, `wdl_lambda=0.85`, `loss_power=2.0`, `seed=42`).
+* **Final Validation MSE (`step 732,421`, improved on all 6 sets vs `L1=1024`):** `train_loss=0.004120`, `val.bin=0.003910` (`-3.6%`), `val_gen3=0.003804 (eval 0.002731)`, `val_gen4=0.003994 (eval 0.002558)`, `val_gen5=0.003941 (eval 0.002569)`, `val_gen6=0.004042 (eval 0.002521)`, `val_gen7=0.004106 (eval 0.002544)`.
+* **Weights & Export:** `ft_rms=0.2038`, `ft_b_mean=-0.4125`, `ft_b_rms=0.4919`, `ow_rms=0.3351`, `max|ow|=1.9800`. Exported `quantised.bin` (`9,489,472` bytes): `clamped=0`, `max|q_out_w|=127` (limit `128`), `acc_bound=[-15468, 8909]`.
+* **`eval_audit` (`--max 200000`, beat `L1=1024` on all 6 sets):** `val.bin` `ratio=1.0394 slope=0.8656 corr=0.8560 mae=71.66`; `val_gen3` `1.1173/1.0942/0.9669/101.07`; `val_gen4` `1.0377/1.0072/0.9713/87.10`; `val_gen5` `1.0214/0.9850/0.9711/85.71`; `val_gen6` `0.9851/0.9000/0.9606/75.19`; `val_gen7` `0.9822/0.8970/0.9603/75.53`.
+* **Correctness & Paired Idle NPS:** NEON vs scalar (`-DNNUE_NO_SIMD`) bit-exact `bench 10 = 566,870` nodes and `eval 33 == 33 == 33`; `perft 4 = 197,281`; TT `7/7 PASS`; temp `test_incremental` `14/14 PASS` (`50` random games, `2,991` plies, `0` mismatches). Paired `bench.py 12` (1 warmup + 5 alternating pairs, idle vs `GOOB-4-g7-k4-base`): `NEW` mean `2,746,238` nps (`719,481` nodes) vs `BASE` mean `3,344,846` nps (`822,090` nodes) -> **`ratio 0.8211`, `-17.89%` mean / `-17.77%` median**. Built-in `bench 12`: `1,661,210` nodes (`637ms`, `2,607,864` nps) vs `BASE` `1,801,425` nodes (`576ms`, `3,127,473` nps).
+
+| Run | TC / Nodes | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-g7-l1536-k4-10kn` (diag) | `10,000` nodes, 1T, 32 MB | 300 | 102 - 91 - 107 | 51.83% | **+12.75 ± 27.73** | LOS 81.69% | Slightly stronger per node |
+| `goob4-g7-l1536-k4-stc` (`[0, 3]`, `book_test.epd`) | `5+0.05`, 1T, 32 MB, conc 6 | 3,120 | 752 - 831 - 1,537 | 48.73% | **−8.80 ± 6.32** | **LLR −2.95**, LOS 0.32% | **Rejected (H0)** |
+
+`goob4-g7-l1536-k4-10kn` Ptnml(0-2): `[11, 25, 67, 36, 11]`, `nElo +18.13 ± 39.32`, `DrawRatio 44.67%`, `PairsRatio 1.31`, `WL/DD 1.91`, elapsed `00:01:35`.
+`goob4-g7-l1536-k4-stc` Ptnml(0-2): `[15, 402, 803, 327, 13]`, `nElo −16.98 ± 12.19`, `DrawRatio 51.47%`, `PairsRatio 0.82`, `WL/DD 0.99`, `LLR -2.95 (-100.2%)`, elapsed `02:02:39`, `0` timeouts/illegals/crashes/forfeits. Across the PGN (`176,432` vs `176,374` moves), `NEW` averaged `16.941` plies vs `BASE` `17.424` (**`-0.483` plies** at `124.86ms` vs `123.55ms` move time).
+
+**Decision:** **REJECTED (H0 at STC).** Confirms the same NPS-vs-eval law seen across Phases 4A/4B/4B-v2/4D-v2: every `-12%` to `-31%` NPS architecture change loses `-9` to `-19` Elo at STC despite lower validation MSE and positive `10k`-node Elo. **`goob4_p3_g7_full598m_k4_12B`** (`L1=1024, K=4`) remains the promoted production net.
