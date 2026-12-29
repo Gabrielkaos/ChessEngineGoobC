@@ -590,4 +590,48 @@ Tested search-window gating in `src/search.c` using the existing `goob4_p4d_smal
 
 `goob4-p4d-wdual-m2-th200-stc` Ptnml(0-2): `[57, 422, 815, 415, 13]`, `nElo −16.87 ± 11.60`, `DrawRatio 47.33%`, `PairsRatio 0.89`, `WL/DD 0.96`, `LLR -2.97 (-101.0%)`, elapsed `01:43:29`; `NEW` had `1` timeout / `0` crashes, `BASE` `2` timeouts / `0` crashes. Across the PGN (`197,145` vs `197,127` moves), `NEW` averaged `16.368` plies vs `BASE` `16.530` (`-0.162` plies at `125.08ms` vs `124.39ms` move time).
 
-**Decision:** **REJECTED (H0 at STC).** Search-window gating + protecting TT/corrhist completely solved the per-node accuracy loss of static gating (`-19.71 -> +25.52..+44.25` Elo at `10k` nodes) and cut depth loss from `-0.529` to `-0.162` plies. However, because `small128` has `p90=177 cp` error vs `p4b-deep`, `th < 200` loses accuracy while `th=200` still invokes both nets on most near-window AB nodes (`-24.18%` NPS). Code archived locally on unmerged branch `nnue/phase4d-window-dual`; **`GOOB-4-p3-reg`** remains the accepted production net.
+**Decision:** **REJECTED (H0 at STC).** Search-window gating + protecting TT/corrhist completely solved the per-node accuracy loss of static gating (`-19.71 -> +25.52..+44.25` Elo at `10k` nodes) and cut depth loss from `-0.529` to `-0.162` plies. However, because `small128` has `p90=177 cp` error vs `p4b-deep`, `th < 200` loses accuracy while `th=200` still invokes both nets on most near-window AB nodes (`-24.18%` NPS). Code archived locally on unmerged branch `nnue/phase4d-window-dual`; **`GOOB-4-p3-reg`** remained the accepted production net until Phase 3.5 below.
+
+---
+
+## GOOB 4 Phase 3.5: Balanced Datagen v3 Scaling (`data_gen7`, 167M) & Clean vs Superset Mixes (2026-12-26 to 2026-12-29)
+
+Scaled Datagen v3 self-play using the rebuilt Phase 5 Pass 1 `tools/datagen` (`+20%` NPS) and embedded **`GOOB-4-p3-reg`** (`--soft-nodes 5000 --book "" --random-plies 8 --random-plies-max 9 --max-open-eval 250 --max-fifty 80 --draw-abs --index`) across two machines with disjoint prefixes and seeds:
+
+* **Mac (`gen7a_w` + `gen7b_w`, 9 workers, seeds `710001..790057` / `810001..890057`):** `gen7a_w` saved `1,948,554` records (`0.12 GiB`); `gen7b_w` completed `126,000,372` records (`7.98 GiB`, `1,431,149` games, **`28.33% W / 44.04% D / 27.63% B`**, `1,414,990` fifty-move skipped, `434,635` openings rejected, `118,304.07s` / `32h 51m 44s`, avg `1,065.1 pos/s`).
+* **Linux (`gen7_lin_w`, 6 workers on 8-thread CPU, seeds `910001..960035`):** `39,100,013` records (`2.48 GiB`, `~55 pos/s`/worker).
+* **Combined `tools/nnue_project/data_gen7/`:** **`167,048,939` records** (`10.58 GiB`, `24` `.bin` files, `0` mod-68 errors). Combined balanced GOOB-4 self-play (`data_gen6` + `data_gen7`) = **`217,125,502` records** (`13.75 GiB`, **4.34x** larger than `data_gen6` alone).
+* **Holdout split:** `tools/nnue_project/data_goob4/val_gen7.bin` (`49,674` records, `3,377,832` bytes, `excluded=47`, `mate_skipped=33`, `invalid=0`).
+
+Tested two `K=4, L1=1024` SCReLU mixes on the Apple M5 Metal GPU with the exact Run D recipe (`mirror=1, batch_size=16384, lr=1e-3 -> 1e-5, warmup_frac=0.01, ft_lr_scale=0.5, wd=0.005, bd=0.015, clip=1.98, cp_scale=base_cp_scale=engine_scale=400, wdl_lambda=0.85, loss_power=2.0, seed=42`) against **`GOOB-4-p5p1-base`** (`b4ea323`, Phase 5 Pass 1 + `GOOB-4-p3-reg`, `bench.py 12 = 671,259` nodes):
+
+| Run | Mix & Training Budget | Export (`clamped` / `max\|q_out_w\|` / `acc_bound`) | Final Val MSE (`val.bin` / `val_gen3` / `val_gen4` / `val_gen5` / `val_gen6` / `val_gen7`) | Games | W - L - D | Score | Elo | LLR / LOS | Verdict |
+| :--- | :--- | :---: | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| **Option 1** (`goob4_p3_g7_clean_k4_10B`) | `clean_li231m_bal217m_g7.bin` (`448,192,860` recs, `28.38 GiB`: `51.66%` Li + `48.34%` `gen6+gen7`, dropped `gen1..5`), `10B` (`610,351` steps, `22.31` ep, `3h 18m 18s`, `840,488 pos/s`) | `0` / `127` / `[-14628, 9208]` | `0.003850` / `0.004827` / `0.005091` / `0.005077` / `0.004318` / `0.004380` | 10,000 | 2,546 - 2,572 - 4,882 | 49.87% | **−0.90 ± 3.69** | LLR −2.03, LOS 31.56% | **Rejected** (10k cap) |
+| **Option 2** (`goob4_p3_g7_full598m_k4_12B`) | `full_li231m_sp367m_g7.bin` (`597,683,685` recs, `37.85 GiB`: `231.7M` Li + `149.6M` `gen1..5` + `50.0M` `gen6` + `166.7M` `gen7`), `12B` (`732,421` steps, `20.08` ep, `3h 57m 44s`, `841,276 pos/s`) | `0` / `127` / `[-13449, 9159]` | `0.004054` / **`0.003946`** / **`0.004133`** / **`0.004091`** / **`0.004209`** / **`0.004307`** | 4,176 | 1,075 - 960 - 2,141 | 51.38% | **+9.57 ± 5.60** | **LLR +2.95, LOS 99.96%** | **Accepted (H1)** |
+
+* **Mix build details (`mix_records`, `--skip-mate --buckets 256`, excluding all 6 val sets):**
+  * `clean_li231m_bal217m_g7.bin`: `231,554,753` Lichess + `49,935,724` `gen6` + `166,702,383` `gen7` = `448,192,860` (`excluded=492,369`, `mate_skipped=135,030`, `invalid=0`).
+  * `full_li231m_sp367m_g7.bin`: `430,981,302` `full_li231m_sp200m_g6.bin` + `166,702,383` `gen7` = `597,683,685` (`excluded=506,967`, `mate_skipped=103,708`, `invalid=0`).
+* **Weights & `eval_audit` (`--max 200000`):**
+  * **Option 1** (`train_loss=0.004368`, `ft_rms=0.2071`, `ft_b_mean=-0.3188`, `ft_b_rms=0.4142`, `ow_rms=0.3631`, `max|ow|=1.9800`): `val.bin` `ratio=0.9890 slope=0.8238 corr=0.8541 mae=70.00`; `val_gen3` `1.0747/1.0640/0.9474/113.05`; `val_gen4` `0.9928/0.9752/0.9584/100.35`; `val_gen5` `0.9769/0.9533/0.9588/99.04`; `val_gen6` `0.9757/0.9016/0.9561/78.31`; `val_gen7` `0.9730/0.8988/0.9560/78.54`. Dropping sharp UHO `gen1..5` improved balanced `val_gen6..7` (`MAE −6.4 cp` vs `p3-reg`) but degraded `val_gen3..5` (`MAE +13..23 cp`, `corr −0.012..−0.021`).
+  * **Option 2** (`train_loss=0.004332`, `ft_rms=0.2047`, `ft_b_mean=-0.3407`, `ft_b_rms=0.4399`, `ow_rms=0.3782`, `max|ow|=1.9800`): `val.bin` `ratio=1.0343 slope=0.8561 corr=0.8520 mae=72.40`; `val_gen3` `1.1137/1.0911/0.9651/101.95`; `val_gen4` `1.0320/1.0028/0.9701/88.14`; `val_gen5` `1.0162/0.9805/0.9700/86.67`; `val_gen6` `0.9783/0.8921/0.9595/75.87`; `val_gen7` `0.9752/0.8899/0.9588/76.47`. Superset kept sharp `gen1..5` accuracy while achieving the best balanced `val_gen6..7` MSE/MAE/corr.
+* **STC SPRT logs (`5+0.05`, `1T`, `Hash=32MB`, `conc=6`, `book_test.epd`, `[0, 3]` logistic, cap `ROUNDS=5000`):**
+  * `goob4-g7-clean-k4-stc`: `Ptnml(0-2) [44, 1272, 2426, 1182, 76]`, `nElo −1.67 ± 6.81`, `DrawRatio 48.52%`, `PairsRatio 0.96`, `WL/DD 1.00`, `LLR -2.03 (-69.0%)`, elapsed `06:35:04`, `0` timeouts/crashes/illegals. Candidate `bench.py 12 = 767,092` (`3,223,075` nps).
+  * `goob4-g7-full598m-k4-stc`: `Ptnml(0-2) [22, 440, 1056, 541, 29]`, `nElo +18.01 ± 10.54`, `DrawRatio 50.57%`, `PairsRatio 1.23`, `WL/DD 0.82`, `LLR +2.95 (100.2%)`, elapsed `02:45:36`, `0` timeouts/crashes/illegals. Candidate `bench.py 12 = 822,090` (`3,275,258` nps).
+
+---
+
+## GOOB 4 Phase 3.5 Net Promotion (2026-12-29)
+
+Promoted **`goob4_p3_g7_full598m_k4_12B`** (`+9.57 ± 5.60` Elo over `GOOB-4-p5p1-base` at `5+0.05`, `4,176` games, `LLR +2.95`, `LOS 99.96%`, zero NPS cost) into production:
+
+* **Promoted:** `src/weights/quantised.bin` is now `tools/nnue_project/checkpoints/goob4_p3_g7_full598m_k4_12B/quantised.bin` (`6,326,336` bytes, sha256 `26773fef74903b15b8f968732921a9b2c28e7fea7eed5abb7b980f8366aa7247`). The checkpoint copy remains untouched.
+* **Backups:** Previous `GOOB-4-p3-reg` production net (`2026-12-21`–`2026-12-29`, sha256 `ea94179289f76eb83973bdaee8f6b1b81675ac71ba0695c5515cc19da99842f4`) is preserved read-only as `src/weights/quantised_goob4_p3_reg_old.bin`. GOOB 3 Gen-3 (`7f18a0fb…`) remains read-only as `src/weights/quantised_goob3_gen3_old.bin`.
+* **Frozen baseline:** `tools/sprt/bin/GOOB-4-g7-k4-base` (Phase 5 Pass 1 + `goob4_p3_g7_full598m_k4_12B`).
+* **Verification:** Rebuilt clean defaults (`make -C src clean && make -C src native -j8 && make -C src apple-silicon -j8 && make -C src datagen -j8`). Passed:
+  * `tools/sprt/bench.py` d12: `native` `822,090` nodes (`3,113,977` nps) == `apple-silicon` `822,090` nodes (`3,137,748` nps).
+  * Built-in `bench 12` (30 positions): `native` `1,801,425` nodes (`3,127,473` nps) == `apple-silicon` `1,801,425` nodes (`3,127,473` nps).
+  * `perft 4`: `197,281` nodes; `test`: `7/7` TT tests passed; `eval` symmetry: `Eval:38 == Eval Mirrored:38 == Eval H-Mirrored:38`.
+  * `tools/test_incremental.c` (compiled to temp `/tmp/test_incremental_mac` to keep tracked `tools/test_incremental` untouched): **`15/15` tests passed** (`50` random games, `2,991` plies, `0` mismatches, plus Finny cache invalidation reload against `quantised_goob4_p3_reg_old.bin`).
+  * `tools/datagen --help`: verified Datagen v2/v3 CLI flags present.
