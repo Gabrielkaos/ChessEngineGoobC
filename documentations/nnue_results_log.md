@@ -658,3 +658,27 @@ Evaluated widening the plain SCReLU accumulator `(768x4 -> 1536)x2 -> 1x8` (`NNU
 `goob4-g7-l1536-k4-stc` Ptnml(0-2): `[15, 402, 803, 327, 13]`, `nElo −16.98 ± 12.19`, `DrawRatio 51.47%`, `PairsRatio 0.82`, `WL/DD 0.99`, `LLR -2.95 (-100.2%)`, elapsed `02:02:39`, `0` timeouts/illegals/crashes/forfeits. Across the PGN (`176,432` vs `176,374` moves), `NEW` averaged `16.941` plies vs `BASE` `17.424` (**`-0.483` plies** at `124.86ms` vs `123.55ms` move time).
 
 **Decision:** **REJECTED (H0 at STC).** Confirms the same NPS-vs-eval law seen across Phases 4A/4B/4B-v2/4D-v2: every `-12%` to `-31%` NPS architecture change loses `-9` to `-19` Elo at STC despite lower validation MSE and positive `10k`-node Elo. **`goob4_p3_g7_full598m_k4_12B`** (`L1=1024, K=4`) remains the promoted production net.
+
+---
+
+## GOOB 4 Phase 4C-v2: 8 King Buckets on 598M Superset (`K = 8`, `L1 = 1024`, `goob4_p4c_g7_k8_12B`) (2026-12-30)
+
+Evaluated doubling the king buckets on plain SCReLU `(768x8 -> 1024)x2 -> 1x8` (`NNUE_KING_BUCKETS=8 NNUE_HIDDEN_SIZE=1024 NNUE_PAIRWISE=0`, `12,617,792` bytes, `2x` weight footprint vs `K=4`) on the winning `597.7M` superset pool against **`GOOB-4-g7-k4-base`** (`goob4_p3_g7_full598m_k4_12B`, `K=4, L1=1024`).
+
+* **Run:** `tools/nnue_project/checkpoints/goob4_p4c_g7_k8_12B`
+* **Dataset & Recipe:** `tools/nnue_project/data_goob4/full_li231m_sp367m_g7.bin` (`597,683,685` records), exact Run D / Option 2 recipe (`12,000.00M` samples, `732,421` steps, `20.08` epochs, `14,819.51s` / `4h 06m 59s`, avg `809,742 pos/s`, `pos_per_tg=1`, `lr=1e-3 -> 1e-5`, `warmup_frac=0.01`, `ft_lr_scale=0.5`, `wd=0.005`, `bd=0.015`, `clip=1.98`, `cp_scale=base_cp_scale=engine_scale=400`, `wdl_lambda=0.85`, `loss_power=2.0`, `seed=42`).
+* **Final Validation MSE (`step 732,421`, improved on all 6 sets vs `K=4`):** `train_loss=0.004161`, `val.bin=0.004014`, `val_gen3=0.003868 (eval 0.002770)`, `val_gen4=0.004037 (eval 0.002592)`, `val_gen5=0.003997 (eval 0.002597)`, `val_gen6=0.004106 (eval 0.002560)`, `val_gen7=0.004192 (eval 0.002605)`.
+* **Weights & Export:** `ft_rms=0.2023`, `ft_b_mean=-0.3439`, `ft_b_rms=0.4326`, `ow_rms=0.3726`, `max|ow|=1.9800`. Exported `quantised.bin` (`12,617,792` bytes): `clamped=0`, `max|q_out_w|=127` (limit `128`), `acc_bound=[-13480, 9173]`.
+* **Correctness & Paired Idle NPS:** NEON vs scalar (`-DNNUE_NO_SIMD`) bit-exact `bench 10 = 469,556` nodes and `eval 29 == 29 == 29`; `perft 4 = 197,281`; TT `7/7 PASS`; temp `test_incremental` (`K=8`) `14/14 PASS`. Paired idle `bench.py 12` vs `GOOB-4-g7-k4-base`: `3,300,234` vs `3,339,278` nps (**`-1.17%` mean / `-1.50%` median**; `786,756` vs `822,090` nodes); built-in `bench 12` `1,405,171` nodes (`439ms`).
+
+| Run | TC / Nodes | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-g7-k8-10kn` (diag) | `10,000` nodes, 1T, 32 MB | 300 | 110 - 98 - 92 | 52.00% | **+13.90 ± 28.19** | LOS 83.40% | Slightly stronger per node |
+| `goob4-g7-k8-stc` (initial 10k cap, `[0, 3]`, `book_test.epd`) | `5+0.05`, 1T, 32 MB, conc 6 | 10,000 | 2,566 - 2,484 - 4,950 | 50.41% | +2.85 ± 3.65 | LLR +1.17 (39.7%), LOS 93.71% | Inconclusive (extended) |
+| `goob4-g7-k8-stc-ext` (continued, stopped by user) | `5+0.05`, 1T, 32 MB, conc 6 | 12,442 | 3,166 - 3,106 - 6,170 | 50.24% | **+1.68 ± 3.26** | **LLR +0.19 (6.5%)**, LOS 84.31% | **Rejected (stopped)** |
+
+`goob4-g7-k8-10kn` Ptnml(0-2): `[9, 29, 68, 29, 15]`, `nElo +19.46 ± 39.32`, `DrawRatio 45.33%`, `PairsRatio 1.16`, `WL/DD 3.00`, elapsed `00:00:21`.
+`goob4-g7-k8-stc` (games `1–10,000`) Ptnml(0-2): `[50, 1194, 2430, 1276, 50]`, `nElo +5.32 ± 6.81`, `DrawRatio 48.60%`, `PairsRatio 1.07`, `WL/DD 0.96`, `−0.089` plies, elapsed `06:35:36`, `0` timeouts/crashes/illegals.
+`goob4-g7-k8-stc-ext` (cumulative `1–12,442`, `Points 6,251.0`) Ptnml(0-2): `[60, 1500, 3045, 1552, 64]`, `nElo +3.14 ± 6.10`, `DrawRatio 48.95%`, `PairsRatio 1.04`, `WL/DD 0.95`, `0` timeouts/crashes/illegals. The extension slice (`10,001–12,442`) scored `600W–622L–1,220D` (`49.55%`), dropping `LLR` from `+1.17` to `+0.19` (final autosaved state at `12,458`g was `3,170W–3,111L–6,177D`).
+
+**Decision:** **REJECTED (stopped by user at 12,442g, LLR +0.19).** Doubling king buckets `K=4 -> K=8` (and binary weight size `6.33 MB -> 12.62 MB`) yielded a mild validation MSE / `10k`-node edge with only `-1.17%` NPS cost, but could not separate from `K=4` at STC after `12,442` games (`+1.68 ± 3.26` Elo, sliding from `+1.17` to `+0.19` LLR during the extension). **`goob4_p3_g7_full598m_k4_12B`** (`L1=1024, K=4`) remains the promoted production net.
