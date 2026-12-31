@@ -749,3 +749,50 @@ Promoted **`goob4_p3_g7_full598m_k4_bcp320_12B`** (`+17.68 ± 7.82` Elo over `GO
 * **New baseline for matches:** `tools/sprt/bin/GOOB-4-g7-k4-bcp320` (`main` code + this net).
 * **Verification:** rebuilt `native`, `apple-silicon` and `datagen` with the new net embedded. `bench.py 12` = `621,595` and built-in `bench 12` = `1,371,629` nodes on both engines, equal to the match binary. `perft 5` = `4,865,609`, TT `7/7`, `test_incremental` `15/15`.
 * **Not tested:** longer time controls, and search margins against the slightly larger eval scale.
+
+---
+
+## GOOB 4 Phase 3.7: Lichess Label Scale Measured from Game Results (2026-12-31)
+
+Estimates `--base-cp-scale` from win rates instead of from GOOB's own evals, which the Lichess labels had already influenced.
+
+* **Method:** 7,500 positions with `|label| < 1200` from each of `data/val.bin`, `val_gen3`, `val_gen5` and `val_gen7`, one self-play game per position (`GOOB-4-g7-k4-bcp320` on both sides, 3,000 nodes per move, 30,000 games). For each source, `K` is the maximum-likelihood fit of `result = sigmoid(label / K)`. Labels with the same win rate should get the same training target, so the Lichess scale is the `k` whose `sigmoid(label / k)` best matches the self-play target `0.85 * sigmoid(eval / 400) + 0.15 * result` at equal win rate.
+* **Fitted `K`:** Lichess `191`, gen3 `186`, gen5 `198`, gen7 `224`.
+
+| Matched against | Evals only (`400 * K_li / K_sp`) | With the 15% game result |
+| --- | --- | --- |
+| gen3 | `410 ± 18` | `354 ± 15` |
+| gen5 | `385 ± 16` | `333 ± 13` |
+| gen7 | `340 ± 15` | `299 ± 13` |
+| **Training mix** (weights 20/20/60) | - | **`316 ± 9`** |
+
+* **Target mismatch (MSE) at each scale:** 260 `0.000457`, 280 `0.000184`, 300 `0.000046`, 320 `0.000017`, 340 `0.000075`, 400 `0.000604`.
+* **Limits:** the errors are one standard deviation (bootstrap) and cover sampling only. gen3 and gen5 stand in for gen1-5, gen7 for gen6-7. Sampled positions have no castling rights. Matching targets is not the same as maximizing Elo, so matches still decide.
+* **Also seen:** against gen7 the best value depends on the phase (`242 ± 20` with 25-32 pieces, `305 ± 16` with 13-24, `331 ± 29` with 12 or fewer), and the self-play sets do not share one scale (`K` 186 to 224).
+* **Conclusion:** `316 ± 9` supports the `320` already in production. No further Lichess-scale training is planned from this measurement.
+
+### Scale 260 net (`goob4_p3_g7_full598m_k4_bcp260_12B`): match paused on 2026-12-31
+
+Started before the measurement above, to test the other side of `320`. Same recipe, data, samples and seed as the production net, with `--base-cp-scale 260`.
+
+* **Training:** `732,421` steps, `12B` samples in `13,261s` (`905k` pos/s). `clamped=0`, `max|q_out_w|=127`, `acc_bound=[-14352, 8815]`. `quantised.bin` sha256 `d8fd32c9…30f8`.
+* **Final validation** (blended loss, then eval-only loss):
+
+| Set | Blended 400 | Blended 320 | Blended 260 | Eval-only 400 | Eval-only 320 | Eval-only 260 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `val_gen3` | `0.003946` | **`0.003855`** | `0.003926` | **`0.002804`** | `0.002944` | `0.003267` |
+| `val_gen4` | `0.004133` | **`0.003969`** | `0.004017` | **`0.002619`** | `0.002675` | `0.002930` |
+| `val_gen5` | `0.004091` | `0.003918` | **`0.003881`** | **`0.002637`** | `0.002695` | `0.002881` |
+| `val_gen6` | `0.004209` | `0.004156` | **`0.004144`** | **`0.002609`** | `0.002659` | `0.002762` |
+| `val_gen7` | `0.004307` | `0.004231` | **`0.004220`** | **`0.002662`** | `0.002691` | `0.002783` |
+
+* **Status:** training finished; **no match has been played, so its strength is unknown.** It is not rejected. The match was paused because the measurement puts 260 well below the best value, so it is not expected to beat 320.
+* **To resume:** play it against `GOOB-4-g7-k4-bcp320` with the Phase 3.6 settings (`5+0.05`, 1T, 32 MB, conc 6, `book_test.epd`, SPRT `[0, 3]`, `ROUNDS=5000`).
+
+### Next idea, untested: one scale per self-play generation
+
+The self-play sets have different `K`: gen3 `186`, gen5 `198`, gen7 `224`. The same label therefore means a higher win rate in gen3 than in gen7. This is the same kind of mismatch as Phase 3.6, but smaller.
+
+* **Starting values:** to match gen7 at `400`, gen3 would use about `332` and gen5 about `354` (`400 * K / 224`). The Lichess scale would then be matched to gen7 alone, about `299 ± 13`.
+* **Needed first:** measure gen1, gen2, gen4 and gen6. The trainer has a single `--cp-scale` for all self-play records and the merged file does not store the generation, so this needs either labels rescaled while mixing into a new dataset file, or a way to mark the source.
+* **Risk:** gen1-5 and gen6-7 also start from different kinds of openings, so part of the difference in `K` may come from the positions and not from the label scale.
