@@ -51,6 +51,7 @@ tools/nnue_project/data_gen*/
 tools/nnue_project/data_goob4/
 tools/nnue_project/metal_trainer/metal_trainer
 tools/nnue_project/metal_trainer/mix_records
+tools/nnue_project/metal_trainer/reorder_neurons
 tools/nnue_project/metal_trainer/eval_audit
 tools/nnue_project/metal_trainer/*.metallib
 tools/nnue_project/metal_trainer/*.air

@@ -247,11 +247,20 @@ static inline int cpu_supports_avx2(void) {
 #ifndef NNUE_PAIRWISE
 #define NNUE_PAIRWISE          0
 #endif
+#ifndef NNUE_DEEP
+#define NNUE_DEEP              0
+#endif
 #if NNUE_PAIRWISE
 #define NNUE_HALF_HIDDEN       (NNUE_HIDDEN_SIZE / 2)
 #define NNUE_OUT_DIM           NNUE_HIDDEN_SIZE
 #else
 #define NNUE_OUT_DIM           (NNUE_HIDDEN_SIZE * 2)
+#endif
+#if NNUE_DEEP
+#define NNUE_L2_SIZE           16
+#define NNUE_L3_SIZE           32
+#define NNUE_L1_CHUNKS         (NNUE_OUT_DIM / 4)
+#define NNUE_QA1_DEEP          127
 #endif
 #define NNUE_OUTPUT_BUCKETS    8
 #define NNUE_SCALE             400
@@ -274,9 +283,42 @@ static inline int cpu_supports_avx2(void) {
  * exceed this; they are detected at load time and use the exact kernel. */
 #define NNUE_FAST_OUT_W_LIMIT  128
 
-/* Trailing bytes bullet / GOOBNNUE v2/v3 appends to pad the file to a multiple of 64. */
+/* Trailing bytes bullet / GOOBNNUE v2/v3/v4 appends to pad the file to a multiple of 64. */
 #define NNUE_BULLET_PADDING    48
 
+#if NNUE_DEEP
+#define NNUE_DEEP_PAYLOAD_BYTES \
+    ((size_t)(NNUE_FT_SIZE * NNUE_HIDDEN_SIZE) * sizeof(int16_t) + \
+     (size_t)(NNUE_HIDDEN_SIZE) * sizeof(int16_t) + \
+     (size_t)(NNUE_OUTPUT_BUCKETS * NNUE_L1_CHUNKS * NNUE_L2_SIZE * 4) * sizeof(int8_t) + \
+     (size_t)(NNUE_OUTPUT_BUCKETS * NNUE_L2_SIZE) * sizeof(int32_t) + \
+     (size_t)(NNUE_OUTPUT_BUCKETS * NNUE_L3_SIZE * NNUE_L2_SIZE) * sizeof(int16_t) + \
+     (size_t)(NNUE_OUTPUT_BUCKETS * NNUE_L3_SIZE) * sizeof(int32_t) + \
+     (size_t)(NNUE_OUTPUT_BUCKETS * NNUE_L3_SIZE) * sizeof(int16_t) + \
+     (size_t)(NNUE_OUTPUT_BUCKETS) * sizeof(int32_t))
+
+typedef struct {
+    ALIGN64 int16_t ft_w[NNUE_FT_SIZE * NNUE_HIDDEN_SIZE];
+    ALIGN64 int16_t ft_b[NNUE_HIDDEN_SIZE];
+    ALIGN64 int8_t  l1_w[NNUE_OUTPUT_BUCKETS][NNUE_L1_CHUNKS][NNUE_L2_SIZE][4];
+    ALIGN64 int32_t l1_b[NNUE_OUTPUT_BUCKETS][NNUE_L2_SIZE];
+    ALIGN64 int16_t l2_w[NNUE_OUTPUT_BUCKETS][NNUE_L3_SIZE][NNUE_L2_SIZE];
+    ALIGN64 int32_t l2_b[NNUE_OUTPUT_BUCKETS][NNUE_L3_SIZE];
+    ALIGN64 int16_t l3_w[NNUE_OUTPUT_BUCKETS][NNUE_L3_SIZE];
+    ALIGN64 int32_t l3_b[NNUE_OUTPUT_BUCKETS];
+} NNUE_Weights;
+
+ALIGN64 static uint16_t s_nnue_nnz_lookup[256][8];
+static void nnue_init_nnz_lookup(void) {
+    for (int i = 0; i < 256; i++) {
+        int c = 0;
+        for (int b = 0; b < 8; b++) {
+            s_nnue_nnz_lookup[i][b] = 0;
+            if (i & (1 << b)) s_nnue_nnz_lookup[i][c++] = (uint16_t)b;
+        }
+    }
+}
+#else
 #define NNUE_TOTAL_SHORTS      (NNUE_FT_SIZE * NNUE_HIDDEN_SIZE + \
                                 NNUE_HIDDEN_SIZE + \
                                 NNUE_OUTPUT_BUCKETS * NNUE_OUT_DIM + \
@@ -288,11 +330,13 @@ typedef struct {
     ALIGN64 int16_t out_w[NNUE_OUTPUT_BUCKETS][NNUE_OUT_DIM];
     ALIGN64 int16_t out_b[NNUE_OUTPUT_BUCKETS];
 } NNUE_Weights;
+#endif
 
 static NNUE_Weights *g_weights = NULL;
 static int g_out_needs_exact = 0;   /* 1 if max |out_w| > NNUE_FAST_OUT_W_LIMIT */
 static uint32_t g_nnue_cache_gen = 1;
 int nnue_loaded = 0;
+
 
 void nnue_clear_caches(void) {
     __atomic_add_fetch(&g_nnue_cache_gen, 1u, __ATOMIC_SEQ_CST);
@@ -347,6 +391,7 @@ static inline const int16_t *nnue_ft_row(int us, int piece, int sq, int flip, in
     return g_weights->ft_w + nnue_feature_index(us, piece, sq, flip, bucket) * (size_t)NNUE_HIDDEN_SIZE;
 }
 
+#if !NNUE_DEEP
 /* Shared integer tail of the forward pass (identical for every kernel). */
 static inline int32_t nnue_finish(int32_t sum, int bucket) {
     int32_t eval = sum / NNUE_QA;
@@ -355,6 +400,7 @@ static inline int32_t nnue_finish(int32_t sum, int bucket) {
     eval /= (NNUE_QA * NNUE_QB);
     return eval;
 }
+#endif
 
 /* ═══ Kernels ═══════════════════════════════════════════════════════════════
  * Only two accumulator kernels are needed:
@@ -466,6 +512,7 @@ static inline void nnue_acc_1add_2sub_avx512(int16_t *NNUE_RESTRICT curr,
     }
 }
 
+#if !NNUE_DEEP
 #if NNUE_PAIRWISE
 NNUE_AVX512_FN
 static inline int32_t nnue_acc_1add_1sub_forward_avx512(
@@ -815,6 +862,7 @@ static inline int32_t nnue_forward_exact_avx512(const int16_t *us, const int16_t
     return nnue_finish(_mm512_reduce_add_epi32(sum), bucket);
 }
 #endif /* NNUE_PAIRWISE */
+#endif /* !NNUE_DEEP */
 #endif /* NNUE_USE_AVX512 */
 
 /* ── AVX2 ────────────────────────────────────────────────────────────────── */
@@ -984,6 +1032,7 @@ static inline int32_t nnue_hsum_epi32_avx2(__m256i v) {
     return _mm_cvtsi128_si32(s);
 }
 
+#if !NNUE_DEEP
 #if NNUE_PAIRWISE
 NNUE_AVX2_FN
 static inline int32_t nnue_acc_1add_1sub_forward_avx2(
@@ -1401,6 +1450,7 @@ static inline int32_t nnue_forward_exact_avx2(const int16_t *us, const int16_t *
     return nnue_finish(nnue_hsum_epi32_avx2(sum), bucket);
 }
 #endif /* NNUE_PAIRWISE */
+#endif /* !NNUE_DEEP */
 #endif /* NNUE_HAVE_AVX2_DISPATCH */
 
 /* ── NEON forward pass (ARM64) ────────────────────────────────────────────
@@ -1409,6 +1459,7 @@ static inline int32_t nnue_forward_exact_avx2(const int16_t *us, const int16_t *
  * widening multiply-accumulate by v gives w * v^2 in int32. Results are
  * bit-identical to nnue_forward_scalar. */
 #if defined(NNUE_USE_NEON)
+#if !NNUE_DEEP
 #if NNUE_PAIRWISE
 static inline int32_t nnue_acc_1add_1sub_forward_neon(
     int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
@@ -1756,6 +1807,7 @@ static inline int32_t nnue_forward_exact_neon(const int16_t *us, const int16_t *
     return nnue_finish(vaddvq_s32(vaddq_s32(s0, s1)), bucket);
 }
 #endif /* NNUE_PAIRWISE */
+#endif /* !NNUE_DEEP */
 #endif /* NNUE_USE_NEON */
 
 /* ── NEON accumulator kernels (ARM64) ──────────────────────────────────── */
@@ -1944,6 +1996,7 @@ static inline int32_t crelu(int16_t v) {
     return c;
 }
 
+#if !NNUE_DEEP
 #if NNUE_PAIRWISE
 static inline int32_t nnue_acc_1add_1sub_forward_scalar(
     int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
@@ -2065,6 +2118,616 @@ static inline int32_t nnue_forward_scalar(const int16_t *NNUE_RESTRICT us,
     return nnue_finish(sum, bucket);
 }
 #endif /* NNUE_PAIRWISE */
+#endif /* !NNUE_DEEP */
+
+#if NNUE_DEEP
+/* ── Deep Head Forward Pass (GOOBNNUE v4: 16 -> 32 -> 1 + L2[15] skip) ──── */
+static inline int32_t nnue_deep_head_tail_scalar(const int32_t *z2_q, int bucket) {
+    int16_t a2[NNUE_L2_SIZE];
+    for (int j = 0; j < NNUE_L2_SIZE - 1; j++) {
+        int32_t c = z2_q[j];
+        if (c < 0) c = 0;
+        else if (c > NNUE_QA1_DEEP) c = NNUE_QA1_DEEP;
+        a2[j] = (int16_t)((c * c) / NNUE_QA1_DEEP);
+    }
+    a2[NNUE_L2_SIZE - 1] = 0;
+
+    int16_t a3[NNUE_L3_SIZE];
+    for (int k = 0; k < NNUE_L3_SIZE; k++) {
+        int32_t acc = g_weights->l2_b[bucket][k];
+        const int16_t *w2 = g_weights->l2_w[bucket][k];
+        for (int j = 0; j < NNUE_L2_SIZE; j++) acc += (int32_t)a2[j] * (int32_t)w2[j];
+        int32_t z3 = acc >> 6;
+        if (z3 < 0) z3 = 0;
+        else if (z3 > NNUE_QA1_DEEP) z3 = NNUE_QA1_DEEP;
+        a3[k] = (int16_t)z3;
+    }
+
+    int32_t out = g_weights->l3_b[bucket] + z2_q[NNUE_L2_SIZE - 1] * NNUE_QB;
+    const int16_t *w3 = g_weights->l3_w[bucket];
+    for (int k = 0; k < NNUE_L3_SIZE; k++) out += (int32_t)a3[k] * (int32_t)w3[k];
+    return (out * NNUE_SCALE) / (NNUE_QA1_DEEP * NNUE_QB);
+}
+
+static inline int32_t nnue_forward_deep_scalar(const int16_t *NNUE_RESTRICT us,
+                                               const int16_t *NNUE_RESTRICT them, int bucket) {
+    ALIGN64 int8_t x1[NNUE_OUT_DIM];
+    const int16_t *views[2] = { us, them };
+#if NNUE_PAIRWISE
+    for (int v = 0; v < 2; v++) {
+        const int16_t *in = views[v];
+        int8_t *out = x1 + v * NNUE_HALF_HIDDEN;
+        for (int i = 0; i < NNUE_HALF_HIDDEN; i++) {
+            int32_t cl = in[i];
+            int32_t ch = in[i + NNUE_HALF_HIDDEN];
+            if (cl < 0) cl = 0;
+            else if (cl > NNUE_QA) cl = NNUE_QA;
+            if (ch < 0) ch = 0;
+            else if (ch > NNUE_QA) ch = NNUE_QA;
+            out[i] = (int8_t)((cl * ch + 256) >> 9);
+        }
+    }
+#else
+    for (int v = 0; v < 2; v++) {
+        const int16_t *in = views[v];
+        int8_t *out = x1 + v * NNUE_HIDDEN_SIZE;
+        for (int i = 0; i < NNUE_HIDDEN_SIZE; i++) {
+            int32_t c = in[i];
+            if (c < 0) c = 0;
+            else if (c > NNUE_QA) c = NNUE_QA;
+            out[i] = (int8_t)((c * c + 256) >> 9);
+        }
+    }
+#endif
+
+    ALIGN64 int32_t acc2[NNUE_L2_SIZE];
+    memcpy(acc2, g_weights->l1_b[bucket], sizeof(acc2));
+    const int32_t *in32 = (const int32_t *)x1;
+    for (int c = 0; c < NNUE_L1_CHUNKS; c++) {
+        if (in32[c] == 0) continue;
+        const int8_t *xc = x1 + c * 4;
+        for (int j = 0; j < NNUE_L2_SIZE; j++) {
+            const int8_t *wc = g_weights->l1_w[bucket][c][j];
+            acc2[j] += (int32_t)xc[0] * (int32_t)wc[0]
+                     + (int32_t)xc[1] * (int32_t)wc[1]
+                     + (int32_t)xc[2] * (int32_t)wc[2]
+                     + (int32_t)xc[3] * (int32_t)wc[3];
+        }
+    }
+    int32_t z2_q[NNUE_L2_SIZE];
+    for (int j = 0; j < NNUE_L2_SIZE; j++) z2_q[j] = acc2[j] >> 7;
+    return nnue_deep_head_tail_scalar(z2_q, bucket);
+}
+
+#if defined(NNUE_USE_NEON)
+/* Pack 32 int16 accumulator lanes into int8 SCReLU8 [0, 127] and return the
+ * 8-bit chunk-4 non-zero bitmask (bit b set iff chunk b is non-zero). */
+static inline uint8_t nnue_deep_pack32_neon(
+    int16x8_t a0, int16x8_t a1, int16x8_t a2, int16x8_t a3,
+    int8_t *NNUE_RESTRICT dst_x1, uint16x8_t vmask8) {
+    uint8x8_t c0 = vqmovun_s16(a0);
+    uint8x8_t c1 = vqmovun_s16(a1);
+    uint8x8_t c2 = vqmovun_s16(a2);
+    uint8x8_t c3 = vqmovun_s16(a3);
+    uint16x8_t q0 = vmull_u8(c0, c0);
+    uint16x8_t q1 = vmull_u8(c1, c1);
+    uint16x8_t q2 = vmull_u8(c2, c2);
+    uint16x8_t q3 = vmull_u8(c3, c3);
+    uint8x16_t p0 = vrshrq_n_u8(vuzp2q_u8(vreinterpretq_u8_u16(q0), vreinterpretq_u8_u16(q1)), 1);
+    uint8x16_t p1 = vrshrq_n_u8(vuzp2q_u8(vreinterpretq_u8_u16(q2), vreinterpretq_u8_u16(q3)), 1);
+    vst1q_s8(dst_x1 + 0,  vreinterpretq_s8_u8(p0));
+    vst1q_s8(dst_x1 + 16, vreinterpretq_s8_u8(p1));
+    uint32x4_t t0 = vtstq_u32(vreinterpretq_u32_u8(p0), vreinterpretq_u32_u8(p0));
+    uint32x4_t t1 = vtstq_u32(vreinterpretq_u32_u8(p1), vreinterpretq_u32_u8(p1));
+    uint16x8_t pk = vtrn1q_u16(vreinterpretq_u16_u32(t0), vreinterpretq_u16_u32(t1));
+    return (uint8_t)vaddvq_u16(vandq_u16(pk, vmask8));
+}
+
+#if NNUE_PAIRWISE
+static inline uint8_t nnue_deep_pack32_pw_neon(
+    int16x8_t lo0, int16x8_t lo1, int16x8_t lo2, int16x8_t lo3,
+    int16x8_t hi0, int16x8_t hi1, int16x8_t hi2, int16x8_t hi3,
+    int8_t *NNUE_RESTRICT dst_x1, uint16x8_t vmask8) {
+    uint8x8_t al0 = vqmovun_s16(lo0), ah0 = vqmovun_s16(hi0);
+    uint8x8_t al1 = vqmovun_s16(lo1), ah1 = vqmovun_s16(hi1);
+    uint8x8_t al2 = vqmovun_s16(lo2), ah2 = vqmovun_s16(hi2);
+    uint8x8_t al3 = vqmovun_s16(lo3), ah3 = vqmovun_s16(hi3);
+    uint16x8_t q0 = vmull_u8(al0, ah0);
+    uint16x8_t q1 = vmull_u8(al1, ah1);
+    uint16x8_t q2 = vmull_u8(al2, ah2);
+    uint16x8_t q3 = vmull_u8(al3, ah3);
+    uint8x16_t p0 = vrshrq_n_u8(vuzp2q_u8(vreinterpretq_u8_u16(q0), vreinterpretq_u8_u16(q1)), 1);
+    uint8x16_t p1 = vrshrq_n_u8(vuzp2q_u8(vreinterpretq_u8_u16(q2), vreinterpretq_u8_u16(q3)), 1);
+    vst1q_s8(dst_x1 + 0,  vreinterpretq_s8_u8(p0));
+    vst1q_s8(dst_x1 + 16, vreinterpretq_s8_u8(p1));
+    uint32x4_t t0 = vtstq_u32(vreinterpretq_u32_u8(p0), vreinterpretq_u32_u8(p0));
+    uint32x4_t t1 = vtstq_u32(vreinterpretq_u32_u8(p1), vreinterpretq_u32_u8(p1));
+    uint16x8_t pk = vtrn1q_u16(vreinterpretq_u16_u32(t0), vreinterpretq_u16_u32(t1));
+    return (uint8_t)vaddvq_u16(vandq_u16(pk, vmask8));
+}
+#endif
+
+static inline int32_t nnue_deep_l1_to_out_neon(
+    const int8_t *NNUE_RESTRICT x1,
+    const uint8_t *NNUE_RESTRICT bitset,
+    int bucket) {
+    const uint32_t *in32 = (const uint32_t *)x1;
+    const int8_t *w_bkt = &g_weights->l1_w[bucket][0][0][0];
+
+#if defined(__ARM_FEATURE_DOTPROD)
+    int32x4_t a0 = vld1q_s32(g_weights->l1_b[bucket] + 0);
+    int32x4_t a1 = vld1q_s32(g_weights->l1_b[bucket] + 4);
+    int32x4_t a2 = vld1q_s32(g_weights->l1_b[bucket] + 8);
+    int32x4_t a3 = vld1q_s32(g_weights->l1_b[bucket] + 12);
+    int32x4_t b0 = vdupq_n_s32(0), b1 = b0, b2 = b0, b3 = b0;
+    int32x4_t c0 = vdupq_n_s32(0), c1 = c0, c2 = c0, c3 = c0;
+
+    for (int g = 0; g < NNUE_L1_CHUNKS / 64; g++) {
+        uint64_t bits;
+        memcpy(&bits, bitset + g * 8, sizeof(bits));
+        const uint32_t *in_base = in32 + g * 64;
+        const int8_t *w_base = w_bkt + (size_t)(g * 64) * (NNUE_L2_SIZE * 4);
+        while (bits) {
+            int i0 = __builtin_ctzll(bits);
+            bits &= bits - 1;
+            if (!bits) {
+                int8x16_t f0 = vreinterpretq_s8_u32(vdupq_n_u32(in_base[i0]));
+                const int8_t *wp0 = w_base + (size_t)i0 * 64;
+                a0 = vdotq_s32(a0, f0, vld1q_s8(wp0 + 0));
+                a1 = vdotq_s32(a1, f0, vld1q_s8(wp0 + 16));
+                a2 = vdotq_s32(a2, f0, vld1q_s8(wp0 + 32));
+                a3 = vdotq_s32(a3, f0, vld1q_s8(wp0 + 48));
+                break;
+            }
+            int i1 = __builtin_ctzll(bits);
+            bits &= bits - 1;
+            if (!bits) {
+                int8x16_t f0 = vreinterpretq_s8_u32(vdupq_n_u32(in_base[i0]));
+                int8x16_t f1 = vreinterpretq_s8_u32(vdupq_n_u32(in_base[i1]));
+                const int8_t *wp0 = w_base + (size_t)i0 * 64;
+                const int8_t *wp1 = w_base + (size_t)i1 * 64;
+                a0 = vdotq_s32(a0, f0, vld1q_s8(wp0 + 0));
+                b0 = vdotq_s32(b0, f1, vld1q_s8(wp1 + 0));
+                a1 = vdotq_s32(a1, f0, vld1q_s8(wp0 + 16));
+                b1 = vdotq_s32(b1, f1, vld1q_s8(wp1 + 16));
+                a2 = vdotq_s32(a2, f0, vld1q_s8(wp0 + 32));
+                b2 = vdotq_s32(b2, f1, vld1q_s8(wp1 + 32));
+                a3 = vdotq_s32(a3, f0, vld1q_s8(wp0 + 48));
+                b3 = vdotq_s32(b3, f1, vld1q_s8(wp1 + 48));
+                break;
+            }
+            int i2 = __builtin_ctzll(bits);
+            bits &= bits - 1;
+            int8x16_t f0 = vreinterpretq_s8_u32(vdupq_n_u32(in_base[i0]));
+            int8x16_t f1 = vreinterpretq_s8_u32(vdupq_n_u32(in_base[i1]));
+            int8x16_t f2 = vreinterpretq_s8_u32(vdupq_n_u32(in_base[i2]));
+            const int8_t *wp0 = w_base + (size_t)i0 * 64;
+            const int8_t *wp1 = w_base + (size_t)i1 * 64;
+            const int8_t *wp2 = w_base + (size_t)i2 * 64;
+            a0 = vdotq_s32(a0, f0, vld1q_s8(wp0 + 0));
+            b0 = vdotq_s32(b0, f1, vld1q_s8(wp1 + 0));
+            c0 = vdotq_s32(c0, f2, vld1q_s8(wp2 + 0));
+            a1 = vdotq_s32(a1, f0, vld1q_s8(wp0 + 16));
+            b1 = vdotq_s32(b1, f1, vld1q_s8(wp1 + 16));
+            c1 = vdotq_s32(c1, f2, vld1q_s8(wp2 + 16));
+            a2 = vdotq_s32(a2, f0, vld1q_s8(wp0 + 32));
+            b2 = vdotq_s32(b2, f1, vld1q_s8(wp1 + 32));
+            c2 = vdotq_s32(c2, f2, vld1q_s8(wp2 + 32));
+            a3 = vdotq_s32(a3, f0, vld1q_s8(wp0 + 48));
+            b3 = vdotq_s32(b3, f1, vld1q_s8(wp1 + 48));
+            c3 = vdotq_s32(c3, f2, vld1q_s8(wp2 + 48));
+        }
+    }
+    int32x4_t r0 = vaddq_s32(vaddq_s32(a0, b0), c0);
+    int32x4_t r1 = vaddq_s32(vaddq_s32(a1, b1), c1);
+    int32x4_t r2 = vaddq_s32(vaddq_s32(a2, b2), c2);
+    int32x4_t r3 = vaddq_s32(vaddq_s32(a3, b3), c3);
+#else
+    int32x4_t r0 = vld1q_s32(g_weights->l1_b[bucket] + 0);
+    int32x4_t r1 = vld1q_s32(g_weights->l1_b[bucket] + 4);
+    int32x4_t r2 = vld1q_s32(g_weights->l1_b[bucket] + 8);
+    int32x4_t r3 = vld1q_s32(g_weights->l1_b[bucket] + 12);
+    for (int g = 0; g < NNUE_L1_CHUNKS / 64; g++) {
+        uint64_t bits;
+        memcpy(&bits, bitset + g * 8, sizeof(bits));
+        const uint32_t *in_base = in32 + g * 64;
+        const int8_t *w_base = w_bkt + (size_t)(g * 64) * (NNUE_L2_SIZE * 4);
+        while (bits) {
+            int i0 = __builtin_ctzll(bits);
+            bits &= bits - 1;
+            int8x16_t f = vreinterpretq_s8_u32(vdupq_n_u32(in_base[i0]));
+            const int8_t *wp = w_base + (size_t)i0 * 64;
+            int8x16_t w0 = vld1q_s8(wp + 0), w1 = vld1q_s8(wp + 16), w2 = vld1q_s8(wp + 32), w3 = vld1q_s8(wp + 48);
+            r0 = vpadalq_s16(r0, vpaddq_s16(vmull_s8(vget_low_s8(f), vget_low_s8(w0)), vmull_high_s8(f, w0)));
+            r1 = vpadalq_s16(r1, vpaddq_s16(vmull_s8(vget_low_s8(f), vget_low_s8(w1)), vmull_high_s8(f, w1)));
+            r2 = vpadalq_s16(r2, vpaddq_s16(vmull_s8(vget_low_s8(f), vget_low_s8(w2)), vmull_high_s8(f, w2)));
+            r3 = vpadalq_s16(r3, vpaddq_s16(vmull_s8(vget_low_s8(f), vget_low_s8(w3)), vmull_high_s8(f, w3)));
+        }
+    }
+#endif
+
+    int32x4_t z0 = vshrq_n_s32(r0, 7);
+    int32x4_t z1 = vshrq_n_s32(r1, 7);
+    int32x4_t z2 = vshrq_n_s32(r2, 7);
+    int32x4_t z3 = vshrq_n_s32(r3, 7);
+    /* Extract unclamped linear skip lane L2[15] before clamping. */
+    int32_t skip_q = vgetq_lane_s32(z3, 3);
+
+    const int32x4_t zero32 = vdupq_n_s32(0);
+    const int32x4_t max32  = vdupq_n_s32(NNUE_QA1_DEEP);
+    uint16x8_t cl0 = vcombine_u16(vqmovun_s32(vminq_s32(z0, max32)), vqmovun_s32(vminq_s32(z1, max32)));
+    uint16x8_t cl1 = vcombine_u16(vqmovun_s32(vminq_s32(z2, max32)), vqmovun_s32(vminq_s32(z3, max32)));
+
+    /* Exact division-free (c * c) / 127 for all c in [0, 127]. */
+    const uint16x8_t one16 = vdupq_n_u16(1);
+    uint16x8_t sq0 = vmulq_u16(cl0, cl0);
+    uint16x8_t sq1 = vmulq_u16(cl1, cl1);
+    uint16x8_t t0  = vaddq_u16(sq0, one16);
+    uint16x8_t t1  = vaddq_u16(sq1, one16);
+    int16x8_t a2_0 = vreinterpretq_s16_u16(vshrq_n_u16(vaddq_u16(t0, vshrq_n_u16(t0, 7)), 7));
+    int16x8_t a2_1 = vreinterpretq_s16_u16(vshrq_n_u16(vaddq_u16(t1, vshrq_n_u16(t1, 7)), 7));
+    a2_1 = vsetq_lane_s16(0, a2_1, 7); /* pin a2[15] = 0 */
+
+    /* Fused L2Affine (16 -> 32) + L3 CReLU + L3Transform (32 -> 1). */
+    int32x4_t out_acc = vdupq_n_s32(0);
+    for (int k = 0; k < NNUE_L3_SIZE; k += 4) {
+        int32x4_t p0 = vmull_s16(vget_low_s16(a2_0), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 0] + 0)));
+        p0 = vmlal_high_s16(p0, a2_0, vld1q_s16(g_weights->l2_w[bucket][k + 0] + 0));
+        p0 = vmlal_s16(p0, vget_low_s16(a2_1), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 0] + 8)));
+        p0 = vmlal_high_s16(p0, a2_1, vld1q_s16(g_weights->l2_w[bucket][k + 0] + 8));
+
+        int32x4_t p1 = vmull_s16(vget_low_s16(a2_0), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 1] + 0)));
+        p1 = vmlal_high_s16(p1, a2_0, vld1q_s16(g_weights->l2_w[bucket][k + 1] + 0));
+        p1 = vmlal_s16(p1, vget_low_s16(a2_1), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 1] + 8)));
+        p1 = vmlal_high_s16(p1, a2_1, vld1q_s16(g_weights->l2_w[bucket][k + 1] + 8));
+
+        int32x4_t p2 = vmull_s16(vget_low_s16(a2_0), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 2] + 0)));
+        p2 = vmlal_high_s16(p2, a2_0, vld1q_s16(g_weights->l2_w[bucket][k + 2] + 0));
+        p2 = vmlal_s16(p2, vget_low_s16(a2_1), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 2] + 8)));
+        p2 = vmlal_high_s16(p2, a2_1, vld1q_s16(g_weights->l2_w[bucket][k + 2] + 8));
+
+        int32x4_t p3 = vmull_s16(vget_low_s16(a2_0), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 3] + 0)));
+        p3 = vmlal_high_s16(p3, a2_0, vld1q_s16(g_weights->l2_w[bucket][k + 3] + 0));
+        p3 = vmlal_s16(p3, vget_low_s16(a2_1), vget_low_s16(vld1q_s16(g_weights->l2_w[bucket][k + 3] + 8)));
+        p3 = vmlal_high_s16(p3, a2_1, vld1q_s16(g_weights->l2_w[bucket][k + 3] + 8));
+
+        int32x4_t sum4 = vpaddq_s32(vpaddq_s32(p0, p1), vpaddq_s32(p2, p3));
+        int32x4_t z3v  = vshrq_n_s32(vaddq_s32(sum4, vld1q_s32(g_weights->l2_b[bucket] + k)), 6);
+        int32x4_t a3v  = vminq_s32(vmaxq_s32(z3v, zero32), max32);
+        out_acc = vmlaq_s32(out_acc, a3v, vmovl_s16(vld1_s16(g_weights->l3_w[bucket] + k)));
+    }
+    int32_t out = g_weights->l3_b[bucket] + skip_q * NNUE_QB + vaddvq_s32(out_acc);
+    return (out * NNUE_SCALE) / (NNUE_QA1_DEEP * NNUE_QB);
+}
+
+static inline int32_t nnue_forward_deep_neon(const int16_t *NNUE_RESTRICT us,
+                                             const int16_t *NNUE_RESTRICT them, int bucket) {
+    ALIGN64 int8_t x1[NNUE_OUT_DIM];
+    ALIGN64 uint8_t bitset[NNUE_L1_CHUNKS / 8];
+    ALIGN64 static const uint16_t mask8[8] = { 1, 16, 2, 32, 4, 64, 8, 128 };
+    const uint16x8_t vmask8 = vld1q_u16(mask8);
+
+    const int16_t *views[2] = { us, them };
+    int bi = 0;
+#if NNUE_PAIRWISE
+    for (int v = 0; v < 2; v++) {
+        const int16_t *in = views[v];
+        int8_t *out = x1 + v * NNUE_HALF_HIDDEN;
+        for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+            bitset[bi++] = nnue_deep_pack32_pw_neon(
+                vld1q_s16(in + i + 0),
+                vld1q_s16(in + i + 8),
+                vld1q_s16(in + i + 16),
+                vld1q_s16(in + i + 24),
+                vld1q_s16(in + NNUE_HALF_HIDDEN + i + 0),
+                vld1q_s16(in + NNUE_HALF_HIDDEN + i + 8),
+                vld1q_s16(in + NNUE_HALF_HIDDEN + i + 16),
+                vld1q_s16(in + NNUE_HALF_HIDDEN + i + 24),
+                out + i, vmask8);
+        }
+    }
+#else
+    for (int v = 0; v < 2; v++) {
+        const int16_t *in = views[v];
+        int8_t *out = x1 + v * NNUE_HIDDEN_SIZE;
+        for (int i = 0; i < NNUE_HIDDEN_SIZE; i += 32) {
+            bitset[bi++] = nnue_deep_pack32_neon(
+                vld1q_s16(in + i + 0),
+                vld1q_s16(in + i + 8),
+                vld1q_s16(in + i + 16),
+                vld1q_s16(in + i + 24),
+                out + i, vmask8);
+        }
+    }
+#endif
+    return nnue_deep_l1_to_out_neon(x1, bitset, bucket);
+}
+
+static inline int32_t nnue_acc_1add_1sub_forward_deep_neon(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub_them,
+    int bucket) {
+    ALIGN64 int8_t x1[NNUE_OUT_DIM];
+    ALIGN64 uint8_t bitset[NNUE_L1_CHUNKS / 8];
+    ALIGN64 static const uint16_t mask8[8] = { 1, 16, 2, 32, 4, 64, 8, 128 };
+    const uint16x8_t vmask8 = vld1q_u16(mask8);
+    int bi = 0;
+
+#if NNUE_PAIRWISE
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        int j = i + NNUE_HALF_HIDDEN;
+        int16x8_t l0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 0),  vld1q_s16(add_us + i + 0)),  vld1q_s16(sub_us + i + 0));
+        int16x8_t l1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 8),  vld1q_s16(add_us + i + 8)),  vld1q_s16(sub_us + i + 8));
+        int16x8_t l2 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 16), vld1q_s16(add_us + i + 16)), vld1q_s16(sub_us + i + 16));
+        int16x8_t l3 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 24), vld1q_s16(add_us + i + 24)), vld1q_s16(sub_us + i + 24));
+        int16x8_t h0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 0),  vld1q_s16(add_us + j + 0)),  vld1q_s16(sub_us + j + 0));
+        int16x8_t h1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 8),  vld1q_s16(add_us + j + 8)),  vld1q_s16(sub_us + j + 8));
+        int16x8_t h2 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 16), vld1q_s16(add_us + j + 16)), vld1q_s16(sub_us + j + 16));
+        int16x8_t h3 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 24), vld1q_s16(add_us + j + 24)), vld1q_s16(sub_us + j + 24));
+        vst1q_s16(curr_us + i + 0,  l0); vst1q_s16(curr_us + i + 8,  l1);
+        vst1q_s16(curr_us + i + 16, l2); vst1q_s16(curr_us + i + 24, l3);
+        vst1q_s16(curr_us + j + 0,  h0); vst1q_s16(curr_us + j + 8,  h1);
+        vst1q_s16(curr_us + j + 16, h2); vst1q_s16(curr_us + j + 24, h3);
+        bitset[bi++] = nnue_deep_pack32_pw_neon(l0, l1, l2, l3, h0, h1, h2, h3, x1 + i, vmask8);
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        int j = i + NNUE_HALF_HIDDEN;
+        int16x8_t l0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 0),  vld1q_s16(add_them + i + 0)),  vld1q_s16(sub_them + i + 0));
+        int16x8_t l1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 8),  vld1q_s16(add_them + i + 8)),  vld1q_s16(sub_them + i + 8));
+        int16x8_t l2 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 16), vld1q_s16(add_them + i + 16)), vld1q_s16(sub_them + i + 16));
+        int16x8_t l3 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 24), vld1q_s16(add_them + i + 24)), vld1q_s16(sub_them + i + 24));
+        int16x8_t h0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 0),  vld1q_s16(add_them + j + 0)),  vld1q_s16(sub_them + j + 0));
+        int16x8_t h1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 8),  vld1q_s16(add_them + j + 8)),  vld1q_s16(sub_them + j + 8));
+        int16x8_t h2 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 16), vld1q_s16(add_them + j + 16)), vld1q_s16(sub_them + j + 16));
+        int16x8_t h3 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 24), vld1q_s16(add_them + j + 24)), vld1q_s16(sub_them + j + 24));
+        vst1q_s16(curr_them + i + 0,  l0); vst1q_s16(curr_them + i + 8,  l1);
+        vst1q_s16(curr_them + i + 16, l2); vst1q_s16(curr_them + i + 24, l3);
+        vst1q_s16(curr_them + j + 0,  h0); vst1q_s16(curr_them + j + 8,  h1);
+        vst1q_s16(curr_them + j + 16, h2); vst1q_s16(curr_them + j + 24, h3);
+        bitset[bi++] = nnue_deep_pack32_pw_neon(l0, l1, l2, l3, h0, h1, h2, h3, x1 + NNUE_HALF_HIDDEN + i, vmask8);
+    }
+#else
+    for (int i = 0; i < NNUE_HIDDEN_SIZE; i += 32) {
+        int16x8_t v0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 0),  vld1q_s16(add_us + i + 0)),  vld1q_s16(sub_us + i + 0));
+        int16x8_t v1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 8),  vld1q_s16(add_us + i + 8)),  vld1q_s16(sub_us + i + 8));
+        int16x8_t v2 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 16), vld1q_s16(add_us + i + 16)), vld1q_s16(sub_us + i + 16));
+        int16x8_t v3 = vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 24), vld1q_s16(add_us + i + 24)), vld1q_s16(sub_us + i + 24));
+        vst1q_s16(curr_us + i + 0,  v0);
+        vst1q_s16(curr_us + i + 8,  v1);
+        vst1q_s16(curr_us + i + 16, v2);
+        vst1q_s16(curr_us + i + 24, v3);
+        bitset[bi++] = nnue_deep_pack32_neon(v0, v1, v2, v3, x1 + i, vmask8);
+    }
+    for (int i = 0; i < NNUE_HIDDEN_SIZE; i += 32) {
+        int16x8_t v0 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 0),  vld1q_s16(add_them + i + 0)),  vld1q_s16(sub_them + i + 0));
+        int16x8_t v1 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 8),  vld1q_s16(add_them + i + 8)),  vld1q_s16(sub_them + i + 8));
+        int16x8_t v2 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 16), vld1q_s16(add_them + i + 16)), vld1q_s16(sub_them + i + 16));
+        int16x8_t v3 = vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 24), vld1q_s16(add_them + i + 24)), vld1q_s16(sub_them + i + 24));
+        vst1q_s16(curr_them + i + 0,  v0);
+        vst1q_s16(curr_them + i + 8,  v1);
+        vst1q_s16(curr_them + i + 16, v2);
+        vst1q_s16(curr_them + i + 24, v3);
+        bitset[bi++] = nnue_deep_pack32_neon(v0, v1, v2, v3, x1 + NNUE_HIDDEN_SIZE + i, vmask8);
+    }
+#endif
+    return nnue_deep_l1_to_out_neon(x1, bitset, bucket);
+}
+
+static inline int32_t nnue_acc_1add_2sub_forward_deep_neon(
+    int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
+    const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub0_us, const int16_t *NNUE_RESTRICT sub1_us,
+    int16_t *NNUE_RESTRICT curr_them, const int16_t *NNUE_RESTRICT prev_them,
+    const int16_t *NNUE_RESTRICT add_them, const int16_t *NNUE_RESTRICT sub0_them, const int16_t *NNUE_RESTRICT sub1_them,
+    int bucket) {
+    ALIGN64 int8_t x1[NNUE_OUT_DIM];
+    ALIGN64 uint8_t bitset[NNUE_L1_CHUNKS / 8];
+    ALIGN64 static const uint16_t mask8[8] = { 1, 16, 2, 32, 4, 64, 8, 128 };
+    const uint16x8_t vmask8 = vld1q_u16(mask8);
+    int bi = 0;
+
+#if NNUE_PAIRWISE
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        int j = i + NNUE_HALF_HIDDEN;
+        int16x8_t l0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 0),  vld1q_s16(add_us + i + 0)),  vld1q_s16(sub0_us + i + 0)),  vld1q_s16(sub1_us + i + 0));
+        int16x8_t l1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 8),  vld1q_s16(add_us + i + 8)),  vld1q_s16(sub0_us + i + 8)),  vld1q_s16(sub1_us + i + 8));
+        int16x8_t l2 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 16), vld1q_s16(add_us + i + 16)), vld1q_s16(sub0_us + i + 16)), vld1q_s16(sub1_us + i + 16));
+        int16x8_t l3 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 24), vld1q_s16(add_us + i + 24)), vld1q_s16(sub0_us + i + 24)), vld1q_s16(sub1_us + i + 24));
+        int16x8_t h0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 0),  vld1q_s16(add_us + j + 0)),  vld1q_s16(sub0_us + j + 0)),  vld1q_s16(sub1_us + j + 0));
+        int16x8_t h1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 8),  vld1q_s16(add_us + j + 8)),  vld1q_s16(sub0_us + j + 8)),  vld1q_s16(sub1_us + j + 8));
+        int16x8_t h2 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 16), vld1q_s16(add_us + j + 16)), vld1q_s16(sub0_us + j + 16)), vld1q_s16(sub1_us + j + 16));
+        int16x8_t h3 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + j + 24), vld1q_s16(add_us + j + 24)), vld1q_s16(sub0_us + j + 24)), vld1q_s16(sub1_us + j + 24));
+        vst1q_s16(curr_us + i + 0,  l0); vst1q_s16(curr_us + i + 8,  l1);
+        vst1q_s16(curr_us + i + 16, l2); vst1q_s16(curr_us + i + 24, l3);
+        vst1q_s16(curr_us + j + 0,  h0); vst1q_s16(curr_us + j + 8,  h1);
+        vst1q_s16(curr_us + j + 16, h2); vst1q_s16(curr_us + j + 24, h3);
+        bitset[bi++] = nnue_deep_pack32_pw_neon(l0, l1, l2, l3, h0, h1, h2, h3, x1 + i, vmask8);
+    }
+    for (int i = 0; i < NNUE_HALF_HIDDEN; i += 32) {
+        int j = i + NNUE_HALF_HIDDEN;
+        int16x8_t l0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 0),  vld1q_s16(add_them + i + 0)),  vld1q_s16(sub0_them + i + 0)),  vld1q_s16(sub1_them + i + 0));
+        int16x8_t l1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 8),  vld1q_s16(add_them + i + 8)),  vld1q_s16(sub0_them + i + 8)),  vld1q_s16(sub1_them + i + 8));
+        int16x8_t l2 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 16), vld1q_s16(add_them + i + 16)), vld1q_s16(sub0_them + i + 16)), vld1q_s16(sub1_them + i + 16));
+        int16x8_t l3 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 24), vld1q_s16(add_them + i + 24)), vld1q_s16(sub0_them + i + 24)), vld1q_s16(sub1_them + i + 24));
+        int16x8_t h0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 0),  vld1q_s16(add_them + j + 0)),  vld1q_s16(sub0_them + j + 0)),  vld1q_s16(sub1_them + j + 0));
+        int16x8_t h1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 8),  vld1q_s16(add_them + j + 8)),  vld1q_s16(sub0_them + j + 8)),  vld1q_s16(sub1_them + j + 8));
+        int16x8_t h2 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 16), vld1q_s16(add_them + j + 16)), vld1q_s16(sub0_them + j + 16)), vld1q_s16(sub1_them + j + 16));
+        int16x8_t h3 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + j + 24), vld1q_s16(add_them + j + 24)), vld1q_s16(sub0_them + j + 24)), vld1q_s16(sub1_them + j + 24));
+        vst1q_s16(curr_them + i + 0,  l0); vst1q_s16(curr_them + i + 8,  l1);
+        vst1q_s16(curr_them + i + 16, l2); vst1q_s16(curr_them + i + 24, l3);
+        vst1q_s16(curr_them + j + 0,  h0); vst1q_s16(curr_them + j + 8,  h1);
+        vst1q_s16(curr_them + j + 16, h2); vst1q_s16(curr_them + j + 24, h3);
+        bitset[bi++] = nnue_deep_pack32_pw_neon(l0, l1, l2, l3, h0, h1, h2, h3, x1 + NNUE_HALF_HIDDEN + i, vmask8);
+    }
+#else
+    for (int i = 0; i < NNUE_HIDDEN_SIZE; i += 32) {
+        int16x8_t v0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 0),  vld1q_s16(add_us + i + 0)),  vld1q_s16(sub0_us + i + 0)),  vld1q_s16(sub1_us + i + 0));
+        int16x8_t v1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 8),  vld1q_s16(add_us + i + 8)),  vld1q_s16(sub0_us + i + 8)),  vld1q_s16(sub1_us + i + 8));
+        int16x8_t v2 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 16), vld1q_s16(add_us + i + 16)), vld1q_s16(sub0_us + i + 16)), vld1q_s16(sub1_us + i + 16));
+        int16x8_t v3 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_us + i + 24), vld1q_s16(add_us + i + 24)), vld1q_s16(sub0_us + i + 24)), vld1q_s16(sub1_us + i + 24));
+        vst1q_s16(curr_us + i + 0,  v0);
+        vst1q_s16(curr_us + i + 8,  v1);
+        vst1q_s16(curr_us + i + 16, v2);
+        vst1q_s16(curr_us + i + 24, v3);
+        bitset[bi++] = nnue_deep_pack32_neon(v0, v1, v2, v3, x1 + i, vmask8);
+    }
+    for (int i = 0; i < NNUE_HIDDEN_SIZE; i += 32) {
+        int16x8_t v0 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 0),  vld1q_s16(add_them + i + 0)),  vld1q_s16(sub0_them + i + 0)),  vld1q_s16(sub1_them + i + 0));
+        int16x8_t v1 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 8),  vld1q_s16(add_them + i + 8)),  vld1q_s16(sub0_them + i + 8)),  vld1q_s16(sub1_them + i + 8));
+        int16x8_t v2 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 16), vld1q_s16(add_them + i + 16)), vld1q_s16(sub0_them + i + 16)), vld1q_s16(sub1_them + i + 16));
+        int16x8_t v3 = vsubq_s16(vsubq_s16(vaddq_s16(vld1q_s16(prev_them + i + 24), vld1q_s16(add_them + i + 24)), vld1q_s16(sub0_them + i + 24)), vld1q_s16(sub1_them + i + 24));
+        vst1q_s16(curr_them + i + 0,  v0);
+        vst1q_s16(curr_them + i + 8,  v1);
+        vst1q_s16(curr_them + i + 16, v2);
+        vst1q_s16(curr_them + i + 24, v3);
+        bitset[bi++] = nnue_deep_pack32_neon(v0, v1, v2, v3, x1 + NNUE_HIDDEN_SIZE + i, vmask8);
+    }
+#endif
+    return nnue_deep_l1_to_out_neon(x1, bitset, bucket);
+}
+#endif
+
+#if defined(NNUE_HAVE_AVX2_DISPATCH)
+NNUE_AVX2_FN
+static inline int32_t nnue_forward_deep_avx2(const int16_t *NNUE_RESTRICT us,
+                                             const int16_t *NNUE_RESTRICT them, int bucket) {
+    ALIGN64 int8_t x1[NNUE_OUT_DIM];
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i maxv = _mm256_set1_epi16(NNUE_QA);
+    const int16_t *views[2] = { us, them };
+#if NNUE_PAIRWISE
+    for (int v = 0; v < 2; v++) {
+        const __m256i *in_lo = (const __m256i *)views[v];
+        const __m256i *in_hi = (const __m256i *)(views[v] + NNUE_HALF_HIDDEN);
+        __m256i *out = (__m256i *)(x1 + v * NNUE_HALF_HIDDEN);
+        for (int i = 0; i < NNUE_HALF_HIDDEN / 32; i++) {
+            __m256i l0 = _mm256_min_epi16(_mm256_max_epi16(in_lo[2 * i],     zero), maxv);
+            __m256i l1 = _mm256_min_epi16(_mm256_max_epi16(in_lo[2 * i + 1], zero), maxv);
+            __m256i h0 = _mm256_min_epi16(_mm256_max_epi16(in_hi[2 * i],     zero), maxv);
+            __m256i h1 = _mm256_min_epi16(_mm256_max_epi16(in_hi[2 * i + 1], zero), maxv);
+            __m256i s0 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_mullo_epi16(l0, h0), _mm256_set1_epi16(256)), 9);
+            __m256i s1 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_mullo_epi16(l1, h1), _mm256_set1_epi16(256)), 9);
+            out[i] = _mm256_permute4x64_epi64(_mm256_packus_epi16(s0, s1), 0xD8);
+        }
+    }
+#else
+    for (int v = 0; v < 2; v++) {
+        const __m256i *in = (const __m256i *)views[v];
+        __m256i *out = (__m256i *)(x1 + v * NNUE_HIDDEN_SIZE);
+        for (int i = 0; i < NNUE_HIDDEN_SIZE / 32; i++) {
+            __m256i u0 = _mm256_min_epi16(_mm256_max_epi16(in[2 * i],     zero), maxv);
+            __m256i u1 = _mm256_min_epi16(_mm256_max_epi16(in[2 * i + 1], zero), maxv);
+            __m256i s0 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_mullo_epi16(u0, u0), _mm256_set1_epi16(256)), 9);
+            __m256i s1 = _mm256_srli_epi16(_mm256_add_epi16(_mm256_mullo_epi16(u1, u1), _mm256_set1_epi16(256)), 9);
+            out[i] = _mm256_permute4x64_epi64(_mm256_packus_epi16(s0, s1), 0xD8);
+        }
+    }
+#endif
+
+    ALIGN64 uint16_t nnz[NNUE_L1_CHUNKS];
+    const __m256i *in32v = (const __m256i *)x1;
+    const __m128i vinc = _mm_set1_epi16(8);
+    __m128i vbase = _mm_setzero_si128();
+    int count = 0;
+    for (int i = 0; i < NNUE_L1_CHUNKS / 8; i++) {
+        uint32_t m = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(in32v[i], zero)));
+        __m128i offs = _mm_loadu_si128((const __m128i *)s_nnue_nnz_lookup[m & 0xFFu]);
+        _mm_storeu_si128((__m128i *)(nnz + count), _mm_add_epi16(vbase, offs));
+        count += __builtin_popcount(m & 0xFFu);
+        vbase = _mm_add_epi16(vbase, vinc);
+    }
+
+    const int32_t *in32 = (const int32_t *)x1;
+    __m256i r0 = _mm256_load_si256((const __m256i *)(g_weights->l1_b[bucket] + 0));
+    __m256i r1 = _mm256_load_si256((const __m256i *)(g_weights->l1_b[bucket] + 8));
+    const __m256i ones = _mm256_set1_epi16(1);
+    for (int t = 0; t < count; t++) {
+        uint16_t idx = nnz[t];
+        __m256i f = _mm256_set1_epi32(in32[idx]);
+        const __m256i *wp = (const __m256i *)g_weights->l1_w[bucket][idx];
+        r0 = _mm256_add_epi32(r0, _mm256_madd_epi16(_mm256_maddubs_epi16(f, wp[0]), ones));
+        r1 = _mm256_add_epi32(r1, _mm256_madd_epi16(_mm256_maddubs_epi16(f, wp[1]), ones));
+    }
+
+    ALIGN64 int32_t z2_q[NNUE_L2_SIZE];
+    _mm256_store_si256((__m256i *)(z2_q + 0), _mm256_srai_epi32(r0, 7));
+    _mm256_store_si256((__m256i *)(z2_q + 8), _mm256_srai_epi32(r1, 7));
+    return nnue_deep_head_tail_scalar(z2_q, bucket);
+}
+#endif
+
+#if defined(NNUE_USE_AVX512)
+NNUE_AVX512_FN
+static inline int32_t nnue_forward_deep_avx512(const int16_t *NNUE_RESTRICT us,
+                                               const int16_t *NNUE_RESTRICT them, int bucket) {
+    ALIGN64 int8_t x1[NNUE_OUT_DIM];
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i maxv = _mm512_set1_epi16(NNUE_QA);
+    const int16_t *views[2] = { us, them };
+#if NNUE_PAIRWISE
+    for (int v = 0; v < 2; v++) {
+        const __m512i *in_lo = (const __m512i *)views[v];
+        const __m512i *in_hi = (const __m512i *)(views[v] + NNUE_HALF_HIDDEN);
+        __m512i *out = (__m512i *)(x1 + v * NNUE_HALF_HIDDEN);
+        for (int i = 0; i < NNUE_HALF_HIDDEN / 64; i++) {
+            __m512i l0 = _mm512_min_epi16(_mm512_max_epi16(in_lo[2 * i],     zero), maxv);
+            __m512i l1 = _mm512_min_epi16(_mm512_max_epi16(in_lo[2 * i + 1], zero), maxv);
+            __m512i h0 = _mm512_min_epi16(_mm512_max_epi16(in_hi[2 * i],     zero), maxv);
+            __m512i h1 = _mm512_min_epi16(_mm512_max_epi16(in_hi[2 * i + 1], zero), maxv);
+            __m512i s0 = _mm512_srli_epi16(_mm512_add_epi16(_mm512_mullo_epi16(l0, h0), _mm512_set1_epi16(256)), 9);
+            __m512i s1 = _mm512_srli_epi16(_mm512_add_epi16(_mm512_mullo_epi16(l1, h1), _mm512_set1_epi16(256)), 9);
+            __m512i pk = _mm512_packus_epi16(s0, s1);
+            out[i] = _mm512_permutexvar_epi64(_mm512_setr_epi64(0, 2, 4, 6, 1, 3, 5, 7), pk);
+        }
+    }
+#else
+    for (int v = 0; v < 2; v++) {
+        const __m512i *in = (const __m512i *)views[v];
+        __m512i *out = (__m512i *)(x1 + v * NNUE_HIDDEN_SIZE);
+        for (int i = 0; i < NNUE_HIDDEN_SIZE / 64; i++) {
+            __m512i u0 = _mm512_min_epi16(_mm512_max_epi16(in[2 * i],     zero), maxv);
+            __m512i u1 = _mm512_min_epi16(_mm512_max_epi16(in[2 * i + 1], zero), maxv);
+            __m512i s0 = _mm512_srli_epi16(_mm512_add_epi16(_mm512_mullo_epi16(u0, u0), _mm512_set1_epi16(256)), 9);
+            __m512i s1 = _mm512_srli_epi16(_mm512_add_epi16(_mm512_mullo_epi16(u1, u1), _mm512_set1_epi16(256)), 9);
+            __m512i pk = _mm512_packus_epi16(s0, s1);
+            out[i] = _mm512_permutexvar_epi64(_mm512_setr_epi64(0, 2, 4, 6, 1, 3, 5, 7), pk);
+        }
+    }
+#endif
+
+    ALIGN64 uint16_t nnz[NNUE_L1_CHUNKS];
+    const __m512i *in32v = (const __m512i *)x1;
+    const __m128i vinc = _mm_set1_epi16(8);
+    __m128i vbase = _mm_setzero_si128();
+    int count = 0;
+    for (int i = 0; i < NNUE_L1_CHUNKS / 16; i++) {
+        uint32_t m = (uint32_t)_mm512_cmpgt_epi32_mask(in32v[i], zero);
+        for (int j = 0; j < 2; j++) {
+            uint32_t b8 = (m >> (j * 8)) & 0xFFu;
+            __m128i offs = _mm_loadu_si128((const __m128i *)s_nnue_nnz_lookup[b8]);
+            _mm_storeu_si128((__m128i *)(nnz + count), _mm_add_epi16(vbase, offs));
+            count += __builtin_popcount(b8);
+            vbase = _mm_add_epi16(vbase, vinc);
+        }
+    }
+
+    const int32_t *in32 = (const int32_t *)x1;
+    __m512i regs = _mm512_load_si512((const __m512i *)g_weights->l1_b[bucket]);
+    const __m512i ones = _mm512_set1_epi16(1);
+    for (int t = 0; t < count; t++) {
+        uint16_t idx = nnz[t];
+        __m512i f = _mm512_set1_epi32(in32[idx]);
+        __m512i w = _mm512_load_si512((const __m512i *)g_weights->l1_w[bucket][idx]);
+        regs = _mm512_add_epi32(regs, _mm512_madd_epi16(_mm512_maddubs_epi16(f, w), ones));
+    }
+
+    ALIGN64 int32_t z2_q[NNUE_L2_SIZE];
+    _mm512_store_si512((__m512i *)z2_q, _mm512_srai_epi32(regs, 7));
+    return nnue_deep_head_tail_scalar(z2_q, bucket);
+}
+#endif
+#endif /* NNUE_DEEP */
 
 #if defined(UNIVERSAL_BUILD)
 typedef void (*nnue_acc_apply_fn)(int16_t *dst, const int16_t *src,
@@ -2096,9 +2759,13 @@ static nnue_acc_apply_fn        s_acc_apply        = nnue_acc_apply_scalar;
 static nnue_acc_apply_finny_fn  s_acc_apply_finny  = nnue_acc_apply_finny_scalar;
 static nnue_acc_1add_1sub_fn    s_acc_1add_1sub    = nnue_acc_1add_1sub_scalar;
 static nnue_acc_1add_2sub_fn    s_acc_1add_2sub    = nnue_acc_1add_2sub_scalar;
+#if !NNUE_DEEP
 static nnue_acc_1add_1sub_fwd_fn s_acc_1add_1sub_fwd = nnue_acc_1add_1sub_forward_scalar;
 static nnue_acc_1add_2sub_fwd_fn s_acc_1add_2sub_fwd = nnue_acc_1add_2sub_forward_scalar;
 static nnue_forward_fn          s_forward          = nnue_forward_scalar;
+#else
+static nnue_forward_fn          s_forward          = nnue_forward_deep_scalar;
+#endif
 #endif
 
 /* ── Dispatchers ─────────────────────────────────────────────────────────── */
@@ -2169,6 +2836,7 @@ static inline void nnue_acc_1add_2sub(int16_t *NNUE_RESTRICT curr, const int16_t
 #endif
 }
 
+#if !NNUE_DEEP
 static inline int32_t nnue_acc_1add_1sub_forward(
     int16_t *NNUE_RESTRICT curr_us, const int16_t *NNUE_RESTRICT prev_us,
     const int16_t *NNUE_RESTRICT add_us, const int16_t *NNUE_RESTRICT sub_us,
@@ -2220,9 +2888,24 @@ static inline int32_t nnue_acc_1add_2sub_forward(
                                              curr_them, prev_them, add_them, sub0_them, sub1_them, bucket);
 #endif
 }
+#endif /* !NNUE_DEEP */
 
 static inline int32_t nnue_forward(const int16_t *NNUE_RESTRICT us,
                                    const int16_t *NNUE_RESTRICT them, int bucket) {
+#if NNUE_DEEP
+#if defined(UNIVERSAL_BUILD)
+    return s_forward(us, them, bucket);
+#elif defined(NNUE_USE_AVX512)
+    return nnue_forward_deep_avx512(us, them, bucket);
+#elif defined(NNUE_USE_NEON)
+    return nnue_forward_deep_neon(us, them, bucket);
+#else
+#if defined(NNUE_HAVE_AVX2_DISPATCH)
+    if (cpu_supports_avx2()) return nnue_forward_deep_avx2(us, them, bucket);
+#endif
+    return nnue_forward_deep_scalar(us, them, bucket);
+#endif
+#else
 #if defined(UNIVERSAL_BUILD)
     return s_forward(us, them, bucket);
 #elif defined(NNUE_USE_AVX512)
@@ -2238,6 +2921,7 @@ static inline int32_t nnue_forward(const int16_t *NNUE_RESTRICT us,
                                  : nnue_forward_avx2(us, them, bucket);
 #endif
     return nnue_forward_scalar(us, them, bucket);
+#endif
 #endif
 }
 
@@ -2628,6 +3312,7 @@ int nnue_eval(S_BOARD *pos) {
         return nnue_forward(curAcc->accumulation[stm], curAcc->accumulation[other], bucket);
     }
 
+#if !NNUE_DEEP
     /* Hot 1-ply fused update + forward pass: avoids re-reading 4 KB from L1 */
     if (!g_out_needs_exact && ply > 0) {
         uint8_t prevIdx = accIdx[ply - 1];
@@ -2676,6 +3361,56 @@ int nnue_eval(S_BOARD *pos) {
             }
         }
     }
+#elif NNUE_DEEP && defined(NNUE_USE_NEON) && !defined(UNIVERSAL_BUILD)
+    /* Hot 1-ply fused update + pack + bitset + deep forward pass on NEON */
+    if (ply > 0) {
+        uint8_t prevIdx = accIdx[ply - 1];
+        NNUE_Accumulator *prevAcc = &accs[prevIdx];
+        const DirtyPiece *dp = &pos->search->dirtyPieces[ply];
+        if (prevIdx != curIdx &&
+            prevAcc->computed[WHITE] && prevAcc->computed[BLACK] &&
+            !dp->refresh[WHITE] && !dp->refresh[BLACK] &&
+            dp->add_count == 1 && (dp->remove_count == 1 || dp->remove_count == 2)) {
+            uint8_t fw = prevAcc->flip[WHITE];
+            uint8_t fb = prevAcc->flip[BLACK];
+            uint8_t bw = prevAcc->bucket[WHITE];
+            uint8_t bb = prevAcc->bucket[BLACK];
+            uint8_t f_us = (stm == WHITE) ? fw : fb;
+            uint8_t b_us = (stm == WHITE) ? bw : bb;
+            uint8_t f_th = (other == WHITE) ? fw : fb;
+            uint8_t b_th = (other == WHITE) ? bw : bb;
+
+            curAcc->flip[WHITE]   = fw;
+            curAcc->flip[BLACK]   = fb;
+            curAcc->bucket[WHITE] = bw;
+            curAcc->bucket[BLACK] = bb;
+            curAcc->computed[WHITE] = 1;
+            curAcc->computed[BLACK] = 1;
+
+            if (dp->remove_count == 1) {
+                return nnue_acc_1add_1sub_forward_deep_neon(
+                    curAcc->accumulation[stm], prevAcc->accumulation[stm],
+                    nnue_ft_row(stm, dp->piece_add[0], dp->to[0], f_us, b_us),
+                    nnue_ft_row(stm, dp->piece_remove[0], dp->from[0], f_us, b_us),
+                    curAcc->accumulation[other], prevAcc->accumulation[other],
+                    nnue_ft_row(other, dp->piece_add[0], dp->to[0], f_th, b_th),
+                    nnue_ft_row(other, dp->piece_remove[0], dp->from[0], f_th, b_th),
+                    bucket);
+            } else {
+                return nnue_acc_1add_2sub_forward_deep_neon(
+                    curAcc->accumulation[stm], prevAcc->accumulation[stm],
+                    nnue_ft_row(stm, dp->piece_add[0], dp->to[0], f_us, b_us),
+                    nnue_ft_row(stm, dp->piece_remove[0], dp->from[0], f_us, b_us),
+                    nnue_ft_row(stm, dp->piece_remove[1], dp->from[1], f_us, b_us),
+                    curAcc->accumulation[other], prevAcc->accumulation[other],
+                    nnue_ft_row(other, dp->piece_add[0], dp->to[0], f_th, b_th),
+                    nnue_ft_row(other, dp->piece_remove[0], dp->from[0], f_th, b_th),
+                    nnue_ft_row(other, dp->piece_remove[1], dp->from[1], f_th, b_th),
+                    bucket);
+            }
+        }
+    }
+#endif /* !NNUE_DEEP */
 
     nnue_update_accumulators_to_ply(pos, ply);
 
@@ -2695,6 +3430,9 @@ typedef struct {
     uint32_t version;
     uint32_t mirror;
     uint32_t pairwise;
+    uint32_t deep;
+    uint32_t l2_size;
+    uint32_t l3_size;
     uint32_t king_buckets;
     uint32_t hidden_size;
     uint32_t output_buckets;
@@ -2706,6 +3444,9 @@ static void nnue_parse_trailer(const unsigned char *buf, size_t len, NNUE_Traile
     info->version        = 1;
     info->mirror         = 0;
     info->pairwise       = 0;
+    info->deep           = 0;
+    info->l2_size        = 0;
+    info->l3_size        = 0;
     info->king_buckets   = 1;
     info->hidden_size    = 1024;
     info->output_buckets = 8;
@@ -2716,27 +3457,40 @@ static void nnue_parse_trailer(const unsigned char *buf, size_t len, NNUE_Traile
         info->version        = fields[0];
         info->mirror         = fields[1] & 1u;
         info->pairwise       = (info->version >= 3) ? ((fields[1] >> 1) & 1u) : 0u;
+        info->deep           = (info->version >= 4) ? ((fields[1] >> 2) & 1u) : 0u;
         info->king_buckets   = fields[2];
         info->hidden_size    = fields[3];
         info->output_buckets = fields[4];
+        if (info->version >= 4) {
+            uint16_t dims[2];
+            memcpy(dims, buf + 28, sizeof(dims));
+            info->l2_size = dims[0];
+            info->l3_size = dims[1];
+        }
     }
 }
 
 static int nnue_validate_trailer(const unsigned char *buf, size_t len, const char *opened) {
     NNUE_TrailerInfo info;
     nnue_parse_trailer(buf, len, &info);
-    if (info.mirror != (uint32_t)NNUE_MIRROR ||
-        info.pairwise != (uint32_t)NNUE_PAIRWISE ||
-        info.king_buckets != (uint32_t)NNUE_KING_BUCKETS ||
-        info.hidden_size != (uint32_t)NNUE_HIDDEN_SIZE ||
-        info.output_buckets != (uint32_t)NNUE_OUTPUT_BUCKETS) {
+    int mismatch = (info.mirror != (uint32_t)NNUE_MIRROR ||
+                    info.pairwise != (uint32_t)NNUE_PAIRWISE ||
+                    info.deep != (uint32_t)NNUE_DEEP ||
+                    info.king_buckets != (uint32_t)NNUE_KING_BUCKETS ||
+                    info.hidden_size != (uint32_t)NNUE_HIDDEN_SIZE ||
+                    info.output_buckets != (uint32_t)NNUE_OUTPUT_BUCKETS);
+#if NNUE_DEEP
+    if (info.l2_size != (uint32_t)NNUE_L2_SIZE || info.l3_size != (uint32_t)NNUE_L3_SIZE) mismatch = 1;
+#endif
+    if (mismatch) {
         printf("info string NNUE error: architecture mismatch in '%s': "
-               "expected (mirror=%d, pairwise=%d, king_buckets=%d, hidden=%d, out_buckets=%d), "
-               "found %s (mirror=%u, pairwise=%u, king_buckets=%u, hidden=%u, out_buckets=%u)\n",
+               "expected (mirror=%d, pairwise=%d, deep=%d, king_buckets=%d, hidden=%d, out_buckets=%d), "
+               "found %s (mirror=%u, pairwise=%u, deep=%u, l2=%u, l3=%u, king_buckets=%u, hidden=%u, out_buckets=%u)\n",
                opened,
-               NNUE_MIRROR, NNUE_PAIRWISE, NNUE_KING_BUCKETS, NNUE_HIDDEN_SIZE, NNUE_OUTPUT_BUCKETS,
+               NNUE_MIRROR, NNUE_PAIRWISE, NNUE_DEEP, NNUE_KING_BUCKETS, NNUE_HIDDEN_SIZE, NNUE_OUTPUT_BUCKETS,
                info.tagged ? "GOOBNNUE tag" : "legacy/untagged",
-               info.mirror, info.pairwise, info.king_buckets, info.hidden_size, info.output_buckets);
+               info.mirror, info.pairwise, info.deep, info.l2_size, info.l3_size,
+               info.king_buckets, info.hidden_size, info.output_buckets);
         fflush(stdout);
         return 0;
     }
@@ -2757,11 +3511,25 @@ int nnue_init(const char *path) {
                 return 0;
             }
 
+#if NNUE_DEEP
+            size_t got_bytes = 0;
+            got_bytes += fread(w->ft_w, 1, sizeof(w->ft_w), f);
+            got_bytes += fread(w->ft_b, 1, sizeof(w->ft_b), f);
+            got_bytes += fread(w->l1_w, 1, sizeof(w->l1_w), f);
+            got_bytes += fread(w->l1_b, 1, sizeof(w->l1_b), f);
+            got_bytes += fread(w->l2_w, 1, sizeof(w->l2_w), f);
+            got_bytes += fread(w->l2_b, 1, sizeof(w->l2_b), f);
+            got_bytes += fread(w->l3_w, 1, sizeof(w->l3_w), f);
+            got_bytes += fread(w->l3_b, 1, sizeof(w->l3_b), f);
+            int read_ok = (got_bytes == NNUE_DEEP_PAYLOAD_BYTES);
+#else
             size_t read = 0;
             read += fread(w->ft_w, sizeof(int16_t), NNUE_FT_SIZE * NNUE_HIDDEN_SIZE, f);
             read += fread(w->ft_b, sizeof(int16_t), NNUE_HIDDEN_SIZE, f);
             read += fread(w->out_w, sizeof(int16_t), NNUE_OUTPUT_BUCKETS * NNUE_OUT_DIM, f);
             read += fread(w->out_b, sizeof(int16_t), NNUE_OUTPUT_BUCKETS, f);
+            int read_ok = (read == (size_t)NNUE_TOTAL_SHORTS);
+#endif
 
             unsigned char trailer[NNUE_BULLET_PADDING];
             memset(trailer, 0, sizeof(trailer));
@@ -2777,9 +3545,8 @@ int nnue_init(const char *path) {
             }
             fclose(f);
 
-            if (read < (size_t)NNUE_TOTAL_SHORTS) {
-                printf("info string NNUE load failed: expected %zu shorts, read %zu\n",
-                       (size_t)NNUE_TOTAL_SHORTS, read);
+            if (!read_ok) {
+                printf("info string NNUE load failed in '%s'\n", opened);
                 fflush(stdout);
                 nnue_aligned_free(w);
                 return 0;
@@ -2799,7 +3566,11 @@ int nnue_init(const char *path) {
         }
     } else {
         /* No path specified, or "<empty>" / "default": use embedded weights */
+#if NNUE_DEEP
+        size_t payload_bytes = NNUE_DEEP_PAYLOAD_BYTES;
+#else
         size_t payload_bytes = (size_t)NNUE_TOTAL_SHORTS * sizeof(int16_t);
+#endif
         if (gEmbeddedNetSize < payload_bytes) {
             printf("info string NNUE error: embedded network is missing or too small (%u bytes)\n",
                    gEmbeddedNetSize);
@@ -2821,6 +3592,9 @@ int nnue_init(const char *path) {
     }
 
     int max_abs_out = 0;
+#if NNUE_DEEP
+    nnue_init_nnz_lookup();
+#else
     for (int b = 0; b < NNUE_OUTPUT_BUCKETS; b++) {
         for (int i = 0; i < NNUE_OUT_DIM; i++) {
             int v = w->out_w[b][i];
@@ -2828,12 +3602,17 @@ int nnue_init(const char *path) {
             if (v > max_abs_out) max_abs_out = v;
         }
     }
+#endif
 
     nnue_init_piece_offset();
 
     NNUE_Weights *old = g_weights;
     g_weights = w;
+#if NNUE_DEEP
+    g_out_needs_exact = 0;
+#else
     g_out_needs_exact = max_abs_out > NNUE_FAST_OUT_W_LIMIT;
+#endif
     nnue_loaded = 1;
     nnue_clear_caches();
 #if defined(UNIVERSAL_BUILD)
@@ -2842,31 +3621,43 @@ int nnue_init(const char *path) {
         s_acc_apply_finny   = nnue_acc_apply_finny_avx512;
         s_acc_1add_1sub     = nnue_acc_1add_1sub_avx512;
         s_acc_1add_2sub     = nnue_acc_1add_2sub_avx512;
+#if NNUE_DEEP
+        s_forward           = nnue_forward_deep_avx512;
+#else
         s_acc_1add_1sub_fwd = nnue_acc_1add_1sub_forward_avx512;
         s_acc_1add_2sub_fwd = nnue_acc_1add_2sub_forward_avx512;
         s_forward           = g_out_needs_exact ? nnue_forward_exact_avx512 : nnue_forward_avx512;
+#endif
     } else if (g_cpu_tier == ARCH_AVX2 || g_cpu_tier == ARCH_AVX2_BMI2) {
         s_acc_apply         = nnue_acc_apply_avx2;
         s_acc_apply_finny   = nnue_acc_apply_finny_avx2;
         s_acc_1add_1sub     = nnue_acc_1add_1sub_avx2;
         s_acc_1add_2sub     = nnue_acc_1add_2sub_avx2;
+#if NNUE_DEEP
+        s_forward           = nnue_forward_deep_avx2;
+#else
         s_acc_1add_1sub_fwd = nnue_acc_1add_1sub_forward_avx2;
         s_acc_1add_2sub_fwd = nnue_acc_1add_2sub_forward_avx2;
         s_forward           = g_out_needs_exact ? nnue_forward_exact_avx2 : nnue_forward_avx2;
+#endif
     } else {
         s_acc_apply         = nnue_acc_apply_scalar;
         s_acc_apply_finny   = nnue_acc_apply_finny_scalar;
         s_acc_1add_1sub     = nnue_acc_1add_1sub_scalar;
         s_acc_1add_2sub     = nnue_acc_1add_2sub_scalar;
+#if NNUE_DEEP
+        s_forward           = nnue_forward_deep_scalar;
+#else
         s_acc_1add_1sub_fwd = nnue_acc_1add_1sub_forward_scalar;
         s_acc_1add_2sub_fwd = nnue_acc_1add_2sub_forward_scalar;
         s_forward           = nnue_forward_scalar;
+#endif
     }
 #endif
     if (old) nnue_aligned_free(old);
 
-    printf("info string NNUE: loaded %s (mirror=%d, pairwise=%d, king_buckets=%d, hidden=%d)\n",
-           opened, NNUE_MIRROR, NNUE_PAIRWISE, NNUE_KING_BUCKETS, NNUE_HIDDEN_SIZE);
+    printf("info string NNUE: loaded %s (mirror=%d, pairwise=%d, deep=%d, king_buckets=%d, hidden=%d)\n",
+           opened, NNUE_MIRROR, NNUE_PAIRWISE, NNUE_DEEP, NNUE_KING_BUCKETS, NNUE_HIDDEN_SIZE);
     if (g_out_needs_exact) {
         printf("info string NNUE: output weights reach %d (fast kernel needs <= %d); "
                "using the exact kernel. Retrain with weight clipping for full speed.\n",
@@ -2875,5 +3666,6 @@ int nnue_init(const char *path) {
     fflush(stdout);
     return 1;
 }
+
 
 #endif /* NNUE_IMPLEMENTATION */

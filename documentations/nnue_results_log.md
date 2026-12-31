@@ -682,3 +682,24 @@ Evaluated doubling the king buckets on plain SCReLU `(768x8 -> 1024)x2 -> 1x8` (
 `goob4-g7-k8-stc-ext` (cumulative `1–12,442`, `Points 6,251.0`) Ptnml(0-2): `[60, 1500, 3045, 1552, 64]`, `nElo +3.14 ± 6.10`, `DrawRatio 48.95%`, `PairsRatio 1.04`, `WL/DD 0.95`, `0` timeouts/crashes/illegals. The extension slice (`10,001–12,442`) scored `600W–622L–1,220D` (`49.55%`), dropping `LLR` from `+1.17` to `+0.19` (final autosaved state at `12,458`g was `3,170W–3,111L–6,177D`).
 
 **Decision:** **REJECTED (stopped by user at 12,442g, LLR +0.19).** Doubling king buckets `K=4 -> K=8` (and binary weight size `6.33 MB -> 12.62 MB`) yielded a mild validation MSE / `10k`-node edge with only `-1.17%` NPS cost, but could not separate from `K=4` at STC after `12,442` games (`+1.68 ± 3.26` Elo, sliding from `+1.17` to `+0.19` LLR during the extension). **`goob4_p3_g7_full598m_k4_12B`** (`L1=1024, K=4`) remains the promoted production net.
+
+---
+
+## GOOB 4 Phase 4B-v3: Deep Head Ported to Current `main` with Reordered Neurons (2026-12-30)
+
+Re-test of the rejected `goob4_p4b_deep_8B` net (Phase 4B) at a longer time control. The inference code was ported from `nnue/phase4b-deep-head` to branch `nnue/deep-head-v2` behind `NNUE_DEEP` (default `0`), without the rejected dual-net code and without the trainer changes. The net was not retrained.
+
+* **Fixed-node re-test (old binaries, `10,000` nodes, 1T):** `GOOB-4-p4b-deep` vs `GOOB-4-p3-reg`, 2,500 games, 938 - 738 - 824, **+27.85 ± 10.30** Elo (Phase 4B had `+22.03 ± 30.36` from 300 games).
+* **Neuron reordering:** `reorder_neurons` with `data/val.bin` + `data_goob4/val_gen7.bin` (12,000 positions, seed 1) cut active chunk-4 groups on held-out positions from `47.83%` to `35.85%` (`-25.1%`). Output: `tools/nnue_project/checkpoints/goob4_p4b_deep_8B_reordered/quantised.bin`.
+* **Speed (`bench 14`, median of 6 interleaved runs, idle M5):** `p3-reg` net `3,230,106`, deep original order `2,143,386`, deep reordered `2,273,686` NPS. Reordering gains `+6.1%`; the deep net is still `-29.6%` against the plain head on the same code (Phase 4B: `-31.0%`), because the Phase 5 speedups help the plain head too.
+* **Correctness:** `bench 13 = 2,403,241` nodes for original order, reordered and `-DNNUE_NO_SIMD` builds; `bench 10 = 451,830` on NEON and x86-64 (Rosetta, universal build); `test_incremental` `15/15` for default, deep and deep scalar; `perft 5` startpos `4,865,609`, kiwipete `perft 4` `4,085,603`. The default build keeps `main`'s node count (`bench 13 = 2,231,693`) and speed.
+
+**Match:** `goob4-deep-v2-ltc`, `GOOB-4-deep-v2` (reordered deep net) vs `GOOB-4-main-p3-reg` (plain head, `p3-reg` net), both built from this branch, `30+0.3`, 1T, 32 MB, conc 6, `book_test.epd`, at most 2,000 games. Both nets come from the same 381M-record data and 8B-sample recipe, so the match compares the heads. It does not compare against the production net, which had more data and training.
+
+| Run | TC / Nodes | Games | Record (W - L - D) | Score | Elo | LLR / LOS | Verdict |
+| :--- | :---: | ---: | :---: | ---: | :---: | :---: | :--- |
+| `goob4-deep-v2-ltc` (`[0, 3]`, `book_test.epd`) | `30+0.3`, 1T, 32 MB, conc 6 | 2,000 | 500 - 534 - 966 | 49.15% | **−5.91 ± 7.89** | LLR −1.38, LOS 7.11% | **No gain shown (game cap, no SPRT verdict)** |
+
+Ptnml(0-2): `[13, 244, 510, 230, 3]`, `nElo −11.40 ± 15.23`, `DrawRatio 51.00%`, `PairsRatio 0.91`, `WL/DD 1.07`, elapsed `08:23:26`, `0` timeouts/illegals/crashes. Across the PGN (`117,962` vs `117,980` moves), `NEW` averaged `22.183` plies vs `BASE` `22.975` (`-0.792` plies at `769ms` vs `764ms` move time).
+
+**Decision:** **NOT accepted.** The deep head stays behind the plain head on the clock at 6x the STC time (`−5.91 ± 7.89` against `−12.07 ± 7.27` at `5+0.05`; the two results overlap, so this does not show that it scales with time). The SPRT was inconclusive, but the most the interval allows is about `+2` Elo, which does not justify retraining this head on the 598M data. It would need a much smaller NPS cost first.

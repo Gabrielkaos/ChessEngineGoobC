@@ -24,6 +24,10 @@
 #define NNUE_PAIRWISE 0
 #endif
 
+#ifndef NNUE_DEEP
+#define NNUE_DEEP 0
+#endif
+
 #ifndef NNUE_MIRROR
 #define NNUE_MIRROR 1
 #endif

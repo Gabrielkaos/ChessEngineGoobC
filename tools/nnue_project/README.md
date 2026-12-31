@@ -50,10 +50,11 @@ scripts/
                         WDL calibration (fitted scale K vs 400) and datagen log statistics
   test_r2_tools.py      tests for the Round 2 trainer and mixer flags
 metal_trainer/          Apple Silicon Metal GPU trainer, mixer, and eval auditor
-  Makefile              builds metal_trainer and mix_records
+  Makefile              builds metal_trainer, mix_records and reorder_neurons
   metal_trainer.mm      Objective-C++ driver (SCReLU & PairwiseCReLU, K=1/4/8, GOOBNNUE v2/v3 export)
   nnue_metal.metal      Metal compute shaders for sparse FT + forward/backward + AdamW
   mix_records.cpp       fast C++ out-of-core dataset mixer and bucket shuffler
+  reorder_neurons.cpp   reorders the L1 neurons of a deep (v4) net for sparser inference, same evaluations
   eval_audit.c          engine-vs-record evaluation audit tool
 data_selfplay/          self-play records from tools/selfplay_nnue.py (tracked)
 data_gen/               self-play records from tools/datagen.c / run_datagen.py
@@ -131,10 +132,13 @@ For multi-billion-sample from-scratch runs on Apple Silicon GPUs (M1–M5+), `me
 
 - **`metal_trainer.mm` + `nnue_metal.metal`:** Trains `SCReLU` (`GOOBNNUE` v2) and optional `PairwiseCReLU` (`GOOBNNUE` v3) networks with `K = 1, 4, or 8` factorized king buckets, AdamW with separate `--ft-lr-scale`, `--weight-decay`, and `--bucket-decay`, cosine LR with warmup, checkpoint/resume (`last.ckpt`), multi-holdout validation curves (`curve.csv`), and direct `quantised.bin` export.
 - **`mix_records.cpp`:** Fast out-of-core C++ mixer and bucket shuffler for 68-byte record files.
+- **`reorder_neurons.cpp`:** Groups neurons of a deep (`GOOBNNUE` v4) net that are active together, so the engine's sparse first layer skips more 4-input groups. Evaluations stay bit-identical. It reads the net and the sample records read-only and refuses to overwrite an existing output:
+  `reorder_neurons <in.bin> <new-out.bin> <records.bin>... [--positions 12000] [--swaps 6000000] [--seed 1]`
+  The trainer here does not train v4 nets; that code is on the local branch `nnue/phase4b-deep-head`.
 - **`eval_audit.c`:** Audits a compiled engine's `nnue_eval()` predictions against recorded centipawn labels (`mean|rec|`, `mean|nnue|`, ratio, OLS slope, correlation, MAE).
 - Build with `make -C tools/nnue_project/metal_trainer` (compiled binaries and `data_goob4/` mixes are git-ignored).
 
 To use a new net, either point the `EvalFile` UCI option at it or rebuild the
 engine with it as `src/weights/quantised.bin` (embedded at build time, with
-matching `NNUE_MIRROR=0/1`, `NNUE_KING_BUCKETS=1/4/8`, `NNUE_HIDDEN_SIZE`, and
-`NNUE_PAIRWISE=0/1`).
+matching `NNUE_MIRROR=0/1`, `NNUE_KING_BUCKETS=1/4/8`, `NNUE_HIDDEN_SIZE`,
+`NNUE_PAIRWISE=0/1`, and `NNUE_DEEP=0/1`).

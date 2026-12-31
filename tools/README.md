@@ -237,7 +237,7 @@ The [`tools/nnue_project/`](file:///home/gabriel/Desktop/ChessEngineGoobC/tools/
 ```
 tools/nnue_project/
 ├── data_selfplay/        # Self-play records (train1.bin, val1.bin), tracked in git
-├── metal_trainer/        # Apple Silicon Metal GPU trainer, out-of-core dataset mixer (mix_records.cpp), and engine eval auditor (eval_audit.c)
+├── metal_trainer/        # Apple Silicon Metal GPU trainer, out-of-core dataset mixer (mix_records.cpp), deep-net neuron reordering (reorder_neurons.cpp), and engine eval auditor (eval_audit.c)
 ├── checkpoints/          # Created by training: PyTorch (.pt) and exported binary (.bin) weights
 ├── data/                 # Created by data prep: binary training datasets (train.bin, val.bin)
 ├── data_json/            # Raw JSONL datasets (e.g. lichess_db_eval.jsonl.zst)
