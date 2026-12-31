@@ -703,3 +703,49 @@ Re-test of the rejected `goob4_p4b_deep_8B` net (Phase 4B) at a longer time cont
 Ptnml(0-2): `[13, 244, 510, 230, 3]`, `nElo −11.40 ± 15.23`, `DrawRatio 51.00%`, `PairsRatio 0.91`, `WL/DD 1.07`, elapsed `08:23:26`, `0` timeouts/illegals/crashes. Across the PGN (`117,962` vs `117,980` moves), `NEW` averaged `22.183` plies vs `BASE` `22.975` (`-0.792` plies at `769ms` vs `764ms` move time).
 
 **Decision:** **NOT accepted.** The deep head stays behind the plain head on the clock at 6x the STC time (`−5.91 ± 7.89` against `−12.07 ± 7.27` at `5+0.05`; the two results overlap, so this does not show that it scales with time). The SPRT was inconclusive, but the most the interval allows is about `+2` Elo, which does not justify retraining this head on the 598M data. It would need a much smaller NPS cost first.
+
+---
+
+## GOOB 4 Phase 3.6: Rescaled Lichess Labels (`--base-cp-scale 320`, `goob4_p3_g7_full598m_k4_bcp320_12B`) (2026-12-31)
+
+Retrains the production architecture (`(768x4 -> 1024)x2 -> 1x8` SCReLU) with one change: `--base-cp-scale 320` instead of `400`. The option applies only to records without a game result, which are the Lichess positions; self-play records keep `cp_scale=400`.
+
+* **Reason:** the scale `k` at which `sigmoid(label / k)` best matches `sigmoid(search / 400)` was fitted against GOOB 100k-node searches, about 1,490 positions per set. With GOOB 4 as the reference: Lichess `300`, gen4 `330`, gen6 `360`, gen7 `360`. With GOOB 3: Lichess `330`, gen4 `370`, gen6 `420`, gen7 `430`. Lichess labels are therefore about 17-23% smaller than gen7 self-play labels for the same position, and `320` is `400` reduced by 20%.
+* **Recipe:** as `goob4_p3_g7_full598m_k4_12B` (Phase 3.5 Option 2), same data, `12B` samples and `seed=42`. The launch command was checked with `--base-cp-scale 400`: its loss at steps 500, 1,000 and 1,500 equals the production `train.log` (`0.038961`, `0.021965`, `0.011082`).
+* **Reading the curves:** `val.bin` and `train_loss` use rescaled Lichess targets here and cannot be compared with the production run. `val_gen3` to `val_gen7` can.
+
+* **Training (2026-12-31):** `732,421` steps, `12B` samples in `13,186s` (`910k` pos/s). `clamped=0`, `max|q_out_w|=127`, `acc_bound=[-15038, 8985]`. `quantised.bin` sha256 `5637fb02…cc15`.
+* **Validation (final step):** the blended loss (`wdl_lambda=0.85`) is lower on every self-play set, the eval-only loss is higher on every one. Mixed, so it does not predict the match.
+
+| Set | Blended, production | Blended, `320` | Change | Eval-only, production | Eval-only, `320` | Change |
+| --- | --- | --- | --- | --- | --- | --- |
+| `val_gen3` | `0.003946` | `0.003855` | `-2.3%` | `0.002804` | `0.002944` | `+5.0%` |
+| `val_gen4` | `0.004133` | `0.003969` | `-4.0%` | `0.002619` | `0.002675` | `+2.1%` |
+| `val_gen5` | `0.004091` | `0.003918` | `-4.2%` | `0.002637` | `0.002695` | `+2.2%` |
+| `val_gen6` | `0.004209` | `0.004156` | `-1.3%` | `0.002609` | `0.002659` | `+1.9%` |
+| `val_gen7` | `0.004307` | `0.004231` | `-1.8%` | `0.002662` | `0.002691` | `+1.1%` |
+
+* **Eval scale vs production** (mean `|eval|`, about 20,000 positions per set): Lichess `val.bin` `1.129x`, `val_gen5` `1.038x`, `val_gen7` `1.029x`. Search margins were not retuned.
+* **Checks:** built from `main` source; the same build with the production net is byte-identical to `GOOB-4-g7-k4-base`. NEON and `-DNNUE_NO_SIMD` both give `bench 10 = 438,471`; `perft 5 = 4,865,609`; `bench.py 12 = 621,595` nodes (production `822,090`); `bench 13` speed `3.36M` vs `3.38M` nps (median of 5). Test binary: `tools/sprt/bin/GOOB-4-g7-k4-bcp320`.
+
+**Match:** `goob4-g7-k4-bcp320-stc`, `GOOB-4-g7-k4-bcp320` vs `GOOB-4-g7-k4-base`, `5+0.05`, 1T, 32 MB, conc 6, `book_test.epd`, SPRT `[0, 3]` logistic, at most 10,000 games. Same engine code, only the net differs.
+
+| Games | W-L-D | Score | Elo | LOS | LLR | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2,006 | 546-444-1,016 | 52.54% | **`+17.68 ± 7.82`** | 100.00% | `+2.99` | **H1 accepted** |
+
+Ptnml(0-2): `[7, 188, 513, 286, 9]`, `nElo +34.45 ± 15.20`, `DrawRatio 51.15%`, `PairsRatio 1.51`, `WL/DD 0.89`, elapsed `01:19:19`, `0` timeouts/illegals/crashes. Average depth `17.573` (NEW) vs `17.585` (BASE) plies at `121.5ms` vs `122.9ms` per move, so the gain comes from the evaluation, not speed.
+
+**Decision:** **H1 ACCEPTED at STC; promoted on 2026-12-31** (next section). Caveats: a match that stops early on a win tends to overstate the size of the gain; this is one training run with one seed; not tested at a longer time control. The blended validation loss pointed the right way here and the eval-only loss did not.
+
+---
+
+## GOOB 4 Phase 3.6 Net Promotion (2026-12-31)
+
+Promoted **`goob4_p3_g7_full598m_k4_bcp320_12B`** (`+17.68 ± 7.82` Elo over `GOOB-4-g7-k4-base` at `5+0.05`, `2,006` games, `LLR +2.99`, same speed):
+
+* **Promoted:** `src/weights/quantised.bin` is now a copy of `tools/nnue_project/checkpoints/goob4_p3_g7_full598m_k4_bcp320_12B/quantised.bin` (`6,326,336` bytes, sha256 `5637fb0267ae8c13b346d07dbe000c814f47baf09388a3b09393724714b1cc15`).
+* **Backup:** the previous production net (sha256 `26773fef…a7247`) is preserved read-only as `src/weights/quantised_goob4_g7_k4_old.bin`; its checkpoint copy is untouched.
+* **New baseline for matches:** `tools/sprt/bin/GOOB-4-g7-k4-bcp320` (`main` code + this net).
+* **Verification:** rebuilt `native`, `apple-silicon` and `datagen` with the new net embedded. `bench.py 12` = `621,595` and built-in `bench 12` = `1,371,629` nodes on both engines, equal to the match binary. `perft 5` = `4,865,609`, TT `7/7`, `test_incremental` `15/15`.
+* **Not tested:** longer time controls, and search margins against the slightly larger eval scale.
