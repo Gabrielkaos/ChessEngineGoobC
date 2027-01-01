@@ -37,7 +37,7 @@
  *     1-add/1-sub incremental updates. Moves where a king crosses a mirror or
  *     bucket boundary set dp->refresh[side] and trigger a single-perspective
  *     Finny-table differential refresh against pos->search->nnue_cache.
- *   - Threat inputs (NNUE_THREATS, default 7): for every non-king piece, which enemy
+ *   - Threat inputs (NNUE_THREATS, default 0 = off): for every non-king piece, which enemy
  *     piece types attack it and whether an own pawn defends it.
  *       index = code * 768 + color * 384 + piece * 64 + (sq ^ flip)   (no king bucket)
  *       code 0..5 = attacked by P N B R Q K, 6 = defended by a pawn; 5,376 features
@@ -173,6 +173,9 @@ static inline int nnue_king_needs_refresh(int side, int from, int to) {
 #include <malloc.h>
 #endif
 #include "cpu.h"
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #define NNUE_ARCH_X86 1
@@ -3641,6 +3644,16 @@ int nnue_eval(S_BOARD *pos) {
 
 /* ── Weight Loading & Initialization ─────────────────────────────────────── */
 static void *nnue_aligned_alloc(size_t align, size_t size) {
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+    /* Large pages: rows are read from all over the 6-9 MB of weights */
+    const size_t huge = (size_t)2 << 20;
+    if (size >= huge) {
+        size = (size + huge - 1) & ~(huge - 1);
+        void *p = goob_aligned_alloc(huge, size);
+        if (p) madvise(p, size, MADV_HUGEPAGE);
+        return p;
+    }
+#endif
     return goob_aligned_alloc(align, size);
 }
 

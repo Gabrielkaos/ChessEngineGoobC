@@ -42,12 +42,12 @@ typedef struct {
 } DirtyPiece;
 
 /* Threat inputs, by set id of tools/nnue_project/metal_trainer/threats.h:
- *   0 = off (nets up to GOOBNNUE v3)
+ *   0 = off (default; nets up to GOOBNNUE v3, including the production net)
  *   7 = enemy piece types attacking each piece, and whether an own pawn defends it
  *   3 = every piece type attacking or defending each piece
  * They feed only the first NNUE_THR_WIDTH neurons, which keeps updates cheap. */
 #ifndef NNUE_THREATS
-#define NNUE_THREATS 7
+#define NNUE_THREATS 0
 #endif
 #if NNUE_THREATS != 0 && NNUE_THREATS != 3 && NNUE_THREATS != 7
 #error "NNUE_THREATS must be 0, 3 or 7"

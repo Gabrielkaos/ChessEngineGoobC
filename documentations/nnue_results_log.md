@@ -860,6 +860,8 @@ Ptnml(0-2): `[9, 284, 408, 190, 9]` and `[28, 309, 415, 141, 7]`. The timed game
 
 `goob4-thr7w512-8B-ltc`: score 51.58%, Ptnml(0-2) `[1, 108, 272, 137, 3]`, nElo `+22.07 ± 21.10`, `4h 21m`, no illegal moves, disconnects, stalls or time losses; `22.309` plies per move against `22.667` (`-0.358`). The user stopped it at 1,042 of 1,300 games and accepted the net. The SPRT reached neither bound, so this match does not prove a gain at `30+0.3`; it shows no sign that the STC gain disappears with more time.
 
+**Resumed to a verdict (2027-01-01):** `goob4-thr7w512-8B-ltc-resumed` continued the same match from game 1,038 on the Mac (M5, conc 8, cap 10,000). Final total, first part included: **2,900 games, 831 - 732 - 1,337, 51.71%, `+11.87 ± 6.35` Elo, LLR `+2.95`, H1 accepted.** Ptnml(0-2) `[2, 304, 746, 389, 9]`, nElo `+23.64 ± 12.65`, no illegal moves, disconnects, stalls or time losses. The gain at `30+0.3` is therefore proven on the M5 only; the same net was rejected on an x86 laptop (see below).
+
 The swing from the 300M net's `-18` to `+14` is larger than the `+10` at equal nodes suggests. The engine is also about 3.6% faster, and the 300M games shared the machine with GPU training, which may have slowed the threat net more. That was not tested.
 
 ### Promotion (2027-01-01)
@@ -871,7 +873,7 @@ Promoted **`goob4_thr7_w512_warm_8B`** on the STC result (`+13.71 ± 6.86` Elo o
 * **Code:** engine and trainer support merged into `main`; `NNUE_THREATS=7` and `NNUE_THR_WIDTH=512` are the makefile defaults.
 * **New baseline for matches:** `tools/sprt/bin/GOOB-4-thr7w512-8B`.
 * **Verification:** rebuilt `native`, `apple-silicon` and `datagen` with the new net embedded. `bench.py 12` = `746,543` and built-in `bench 12` = `1,318,891` nodes on both builds. TT tests 7/7, `test_incremental` 15/15, `perft 4` = `197,281`, and the mate, stalemate, 4-thread and clock checks pass.
-* **Open before an x86 release:** a match on an x86 CPU, where the threat net costs more speed than on Apple Silicon (see below). The Elo results above hold for Apple Silicon only.
+* **Reverted the same day:** the gain did not carry over to x86, see "Back to the Phase 3.6 net" below. The Elo results above hold for the Apple M5 only.
 
 ### AVX2 and AVX-512 threat kernels (2027-01-01)
 
@@ -911,4 +913,54 @@ With real AVX-512, `test_incremental` passes 15/15, a `-DPROBE_CHECK` `bench 11`
 | AVX2 (`x86-64-v3`) | 1,908 | 1,364 | `-28.5%` |
 | Apple M5, for comparison | 3,269 | 2,598 | `-20.5%` |
 
-* **What that may mean:** on the M5, `+40` Elo at equal nodes became `+14` at `5+0.05`, so the slowdown cost about 26 Elo. Scaling that loss with the logarithm of the speed gives roughly `+6` Elo on this CPU with AVX-512 and about `+1` to `+2` with AVX2. This is an estimate with wide error, not a result; a match on x86 would settle it.
+* **Extra time per node:** about `+79 ns` on the M5 (306 to 385), `+160 ns` with AVX-512 (509 to 670) and `+209 ns` with AVX2 (524 to 733).
+
+**Match on that laptop (AVX2):** `goob4-thr7w512-8B-x86v3-stc`, threat net (`main` `da79462`) against the Phase 3.6 net with its own code (`b44f36a`), both `x86-64-v3`, `5+0.05`, 1T, 32 MB, conc 4, `book_test.epd`, cutechess-cli 1.5.1 with a pentanomial SPRT `[0, 3]`:
+
+| Games | W - L - D | Elo | LLR | Result |
+| ---: | :---: | ---: | ---: | :--- |
+| 2,226 | 555 - 591 - 1,080 | `-5.31 ± 7.97` | `-1.24` | No verdict, stopped by the user |
+
+Score 49.19%, Ptnml(0-2) `[18, 289, 527, 265, 13]`, no time losses or illegal moves. The result is below the M5's `+13.71 ± 6.86`. Both machines search the same nodes, so the difference comes from speed.
+
+**Second match there, `6+0.1`:** `goob4-thr7w512-8B-x86v3-6s`, same two engines, book and options, conc 6 (`nproc - 2`), run to a verdict on 2027-01-01:
+
+| Games | W - L - D | Elo | LLR | Result |
+| ---: | :---: | ---: | ---: | :--- |
+| 4,397 | 1,130 - 1,212 - 2,055 | **`-6.56 ± 5.58`** | `-2.99` | **H0 accepted (rejected)** |
+
+Score 49.07%, Ptnml(0-2) `[41, 540, 1106, 483, 28]`, no time losses or illegal moves. Combined with the `5+0.05` match (inverse-variance weights): about `-6.1 ± 4.6` over 6,623 games. This is one CPU; other x86 machines are untested.
+
+### Tuning the threat code for x86 (2027-01-01, branch `nnue/x86-threat-tuning`)
+
+Profiled and tuned on the same laptop (AVX2 build, pinned to one core, `bench 11` or `12`, 9 to 15 interleaved runs, repeatable to about 0.5%). Goal: bring the threat net's cost from `29%` NPS near the M5's `20%`. **Not reached; one change kept.**
+
+| Change | Threat net | Previous net | Decision |
+| :--- | ---: | ---: | :--- |
+| Large (2 MB) pages for the weights, Linux only | **`+2.0%`** | `+0.8%` | **Kept** |
+| Avoiding loads of just-written words in the attack maps | `-0.3%` | - | Dropped |
+| One loop over all changed masks, both sides' addresses at once | `-1.7%` | - | Dropped |
+| Threat rows applied in pairs (`maddubs`) with the old change list | `-3%` | - | Dropped |
+| Prefetching threat rows | `-0.8%` to `-1.5%` | - | Dropped |
+| One side at a time instead of both | `-2.1%` | - | Dropped |
+| GCC profile-guided build, on top of large pages | `-1%` | `+2.5%` | Dropped |
+
+* **After the change:** `1,381` against `1,948` knps (`bench 12`, both with large pages): `-29.1%`, from `-30.1%`.
+* **Where the time goes:** the kernel needs about 700 cycles when all its data is in the L1 cache, and about 1,300 in the engine. Most of the rest is listing the changed rows. Reusing the attack maps in move ordering would save at most `0.5%`.
+* **Narrower threat rows:** a net cut down to `W=256` (speed test only, its play is meaningless) runs `+6%` faster on AVX2, AVX-512 and the M5. That alone would not close the gap either, and it needs a new training run.
+
+### Back to the Phase 3.6 net (2027-01-01)
+
+| Machine | `5+0.05` | Slower match |
+| :--- | :---: | :---: |
+| Apple M5 (threat net costs `20%` NPS) | `+13.71 ± 6.86` (H1) | `30+0.3`: `+11.87 ± 6.35` (H1) |
+| i5-1135G7, AVX2 (costs `29%` NPS) | `-5.31 ± 7.97` (no verdict) | `6+0.1`: `-6.56 ± 5.58` (H0) |
+
+The user wants the same net on every platform, and rating lists test on x86. Production is therefore `goob4_p3_g7_full598m_k4_bcp320_12B` again, everywhere.
+
+* **Weights:** `src/weights/quantised.bin` is the Phase 3.6 net (`6,326,336` bytes, sha256 `5637fb02…`). The threat net is kept read-only as `src/weights/quantised_goob4_thr7_w512_8B.bin` (sha256 `9e348d17…`).
+* **Code:** `NNUE_THREATS` defaults to `0`. The threat code stays; build it with `NNUE_THREATS=7 EVALFILE=weights/quantised_goob4_thr7_w512_8B.bin`. Default builds refuse the threat net and keep their built-in one.
+* **Baseline for matches:** `tools/sprt/bin/GOOB-4-g7-k4-bcp320`.
+* **Verification:** Mac `native` and `apple-silicon`, and `native`, `universal`, `v4`, `v3` and `v2` on the laptop all search `1,371,629` nodes at `bench 12`; `bench.py 12` = `621,595`. `test_incremental` 15/15 on both machines and with the threat build, TT tests 7/7, `perft 4` = `197,281`; mate, stalemate, 4-thread and clock checks pass. The threat build still searches `1,318,891` nodes.
+* **Speed against the frozen Phase 3.6 engine** (`bench 12`, 15 interleaved rounds): `1.000` on the M5, `1.001` on the laptop (AVX2). The large pages therefore gain little with this net (`+0.1%` here, `+0.8%` in the tuning runs).
+* **Rule from now on:** a net or search change that costs speed must pass its match on both the Mac and an x86 machine before it goes to `main`.

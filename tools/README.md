@@ -279,7 +279,7 @@ tools/nnue_project/
     * Feature weights and bias: $\times 255$ (`QA`)
     * Output weights: $\times 64$ (`QB`)
     * Output bias: $\times (255 \times 64 = 16320)$ (`QA * QB`)
-  * Writes the 48-byte `GOOBNNUE` v2 architecture trailer (`<8sIIIII20s`) encoding `mirror`, `king_buckets`, `hidden_size`, and `output_buckets`. Threat-input nets (v5, the production format since 2027-01-01) are written by `metal_trainer` instead; `check_net.py` and `test_nnue_comprehensive.py` refuse them.
+  * Writes the 48-byte `GOOBNNUE` v2 architecture trailer (`<8sIIIII20s`) encoding `mirror`, `king_buckets`, `hidden_size`, and `output_buckets`. Threat-input nets (v5, experimental, not the production format) are written by `metal_trainer` instead; `check_net.py` and `test_nnue_comprehensive.py` refuse them.
   * Validates whether any output weight exceeds `FAST_OUT_W_LIMIT` ($\pm 128$) so the engine can safely run its fast SCReLU SIMD kernel.
 * **[`fen_utils.py`](file:///home/gabriel/Desktop/ChessEngineGoobC/tools/nnue_project/scripts/fen_utils.py):**
   * Packs and unpacks 68-byte binary records containing 64 board squares, side to move, 16-bit signed eval, and flags.

@@ -163,8 +163,9 @@ NNUE_MIRROR       ?= 1
 NNUE_KING_BUCKETS ?= 4
 NNUE_HIDDEN_SIZE  ?= 1024
 NNUE_PAIRWISE     ?= 0
-# Threat inputs (board.h). Older nets without them need NNUE_THREATS=0.
-NNUE_THREATS      ?= 7
+# Threat inputs (board.h): off, as in the production net. Threat nets need
+# NNUE_THREATS=7: stronger on an Apple M5, weaker on an x86 laptop (2027-01-01).
+NNUE_THREATS      ?= 0
 NNUE_THR_WIDTH    ?= 512
 
 # ---------------------------------------------------------------------------
