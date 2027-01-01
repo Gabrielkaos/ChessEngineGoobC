@@ -236,7 +236,7 @@ Every candidate below must pass:
    * If a deeper/wider big net cuts NPS by >15%, pair it with a tiny fast net (e.g. `L1 = 128` or `256`) used when `|staticEval - beta|` / `|staticEval - alpha|` exceeds a lazy-eval threshold, running the big net only near the search window (reference `Stockfish-sf_19`).
 5. **[Done — accepted at STC, merged 2027-01-01] Step 4F — Threat Inputs:**
    * `goob4_thr7_w512_warm_8B`: attacked-by-type and pawn-defended features (5,376) feeding the first 512 neurons. **`+13.71 ± 6.86`** Elo at `5+0.05` (H1, 2,586 games) and `+40.02 ± 9.46` at 10,000 nodes, with 20% lower NPS. At `30+0.3`: `+11.01 ± 10.53` after 1,042 games (`LLR +0.99`), stopped without a verdict.
-   * Open before release: AVX2/AVX-512 code for the threat rows. Details: [`nnue_results_log.md`](nnue_results_log.md), Phase 4F.
+   * AVX2/AVX-512 threat kernels added on 2027-01-01: identical nodes, `+21%` to `+84%` speed over the plain loops on an i5-1135G7 (GCC 13.3). The threat net still costs `25%` (AVX-512) to `29%` (AVX2) NPS there, against `20%` on the M5. Open before release: a match against the previous net on x86. Details: [`nnue_results_log.md`](nnue_results_log.md), Phase 4F.
 
 ---
 

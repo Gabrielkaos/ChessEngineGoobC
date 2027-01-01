@@ -2701,21 +2701,146 @@ static inline void nnue_all_attacks(const S_BOARD *pos, U64 at[6][2]) {
     const U64 wp = pos->byColorBB[WHITE] & t[PAWN], bp = pos->byColorBB[BLACK] & t[PAWN];
     at[0][WHITE] = ((wp & NA) << 7) | ((wp & NH) << 9);
     at[0][BLACK] = ((bp & NA) >> 9) | ((bp & NH) >> 7);
-#ifdef PROBE_CHECK
-    for (int s = WHITE; s <= BLACK; s++) {
-        U64 x[6];
-        nnue_side_attacks(pos, s, t[ALL_PIECES], x);
-        for (int i = 0; i < 6; i++) if (x[i] != at[i][s]) { fprintf(stderr, "ATTACK MISMATCH\n"); abort(); }
-    }
-#endif
 }
 #else
-static inline void nnue_all_attacks(const S_BOARD *pos, U64 at[6][2]) {
+static inline void nnue_all_attacks_table(const S_BOARD *pos, U64 at[6][2]) {
     for (int c = WHITE; c <= BLACK; c++) {
         U64 x[6];
         nnue_side_attacks(pos, c, pos->byTypeBB[ALL_PIECES], x);
         for (int i = 0; i < 6; i++) at[i][c] = x[i];
     }
+}
+
+#if defined(NNUE_USE_AVX512) || defined(NNUE_HAVE_AVX2_DISPATCH)
+#define NNUE_X86_THREATS 1      /* vector threat kernels are compiled in */
+#define NNUE_ALWAYS_INLINE inline __attribute__((always_inline))
+
+#define NNUE_A_FILE ~0x0101010101010101ULL     /* all squares except the a-file */
+#define NNUE_H_FILE ~0x8080808080808080ULL     /* all squares except the h-file */
+
+/* Pawns, knights and kings of both sides (lane 0 white, lane 1 black), SSE2 only */
+static NNUE_ALWAYS_INLINE void nnue_step_attacks_x86(const S_BOARD *pos, U64 at[6][2]) {
+    const U64 *t = pos->byTypeBB;
+    const __m128i own = _mm_loadu_si128((const __m128i *)pos->byColorBB);
+    const __m128i kn = _mm_and_si128(own, _mm_set1_epi64x((long long)t[KNIGHT]));
+    const __m128i ki = _mm_and_si128(own, _mm_set1_epi64x((long long)t[KING]));
+#define NNUE_AND(x, c) _mm_and_si128(x, _mm_set1_epi64x((long long)(c)))
+#define NNUE_LR(x, l, r) _mm_or_si128(_mm_slli_epi64(x, l), _mm_srli_epi64(x, r))
+    const __m128i no = _mm_or_si128(
+        _mm_or_si128(NNUE_AND(NNUE_LR(kn, 17, 15), NNUE_A_FILE), NNUE_AND(NNUE_LR(kn, 15, 17), NNUE_H_FILE)),
+        _mm_or_si128(NNUE_AND(NNUE_LR(kn, 10, 6), ~0x0303030303030303ULL), NNUE_AND(NNUE_LR(kn, 6, 10), ~0xC0C0C0C0C0C0C0C0ULL)));
+    __m128i k = _mm_or_si128(ki, _mm_or_si128(NNUE_AND(_mm_slli_epi64(ki, 1), NNUE_A_FILE), NNUE_AND(_mm_srli_epi64(ki, 1), NNUE_H_FILE)));
+    k = _mm_andnot_si128(ki, _mm_or_si128(k, NNUE_LR(k, 8, 8)));
+#undef NNUE_LR
+#undef NNUE_AND
+    _mm_storeu_si128((__m128i *)at[1], no);
+    _mm_storeu_si128((__m128i *)at[5], k);
+    const U64 wp = pos->byColorBB[WHITE] & t[PAWN], bp = pos->byColorBB[BLACK] & t[PAWN];
+    at[0][WHITE] = ((wp & NNUE_A_FILE) << 7) | ((wp & NNUE_H_FILE) << 9);
+    at[0][BLACK] = ((bp & NNUE_A_FILE) >> 9) | ((bp & NNUE_H_FILE) >> 7);
+}
+
+#if defined(NNUE_HAVE_AVX2_DISPATCH)
+/* One direction of a Kogge-Stone fill. Lanes: white and black bishops (or rooks), then
+ * white and black queens. */
+#define NNUE_SH(x, d)  ((d) > 0 ? _mm256_slli_epi64(x, (d) > 0 ? (d) : 0) : _mm256_srli_epi64(x, (d) < 0 ? -(d) : 0))
+#define NNUE_FILL_DIR(d, wrap, s, o) do {                                              \
+        const __m256i nw = _mm256_set1_epi64x((long long)(wrap));                      \
+        const __m256i e1 = _mm256_and_si256(empty, nw);                                \
+        const __m256i e2 = _mm256_and_si256(e1, NNUE_SH(e1, d));                       \
+        const __m256i e4 = _mm256_and_si256(e2, NNUE_SH(e2, 2 * (d)));                 \
+        __m256i g = (s);                                                               \
+        g = _mm256_or_si256(g, _mm256_and_si256(e1, NNUE_SH(g, d)));                   \
+        g = _mm256_or_si256(g, _mm256_and_si256(e2, NNUE_SH(g, 2 * (d))));             \
+        g = _mm256_or_si256(g, _mm256_and_si256(e4, NNUE_SH(g, 4 * (d))));             \
+        o = _mm256_or_si256(o, _mm256_and_si256(NNUE_SH(g, d), nw));                   \
+    } while (0)
+
+NNUE_AVX2_FN
+static inline void nnue_all_attacks_avx2(const S_BOARD *pos, U64 at[6][2]) {
+    const U64 *t = pos->byTypeBB;
+    const long long q = (long long)t[QUEEN], b = (long long)t[BISHOP], r = (long long)t[ROOK];
+    const __m256i own = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *)pos->byColorBB));
+    const __m256i empty = _mm256_set1_epi64x((long long)~t[ALL_PIECES]);
+    const __m256i bq = _mm256_and_si256(own, _mm256_set_epi64x(q, q, b, b));
+    const __m256i rq = _mm256_and_si256(own, _mm256_set_epi64x(q, q, r, r));
+    __m256i dg = _mm256_setzero_si256(), ln = dg;
+    NNUE_FILL_DIR( 9, NNUE_A_FILE, bq, dg);
+    NNUE_FILL_DIR( 7, NNUE_H_FILE, bq, dg);
+    NNUE_FILL_DIR(-9, NNUE_H_FILE, bq, dg);
+    NNUE_FILL_DIR(-7, NNUE_A_FILE, bq, dg);
+    NNUE_FILL_DIR( 8, ~0ULL, rq, ln);
+    NNUE_FILL_DIR(-8, ~0ULL, rq, ln);
+    NNUE_FILL_DIR( 1, NNUE_A_FILE, rq, ln);
+    NNUE_FILL_DIR(-1, NNUE_H_FILE, rq, ln);
+    _mm_storeu_si128((__m128i *)at[2], _mm256_castsi256_si128(dg));
+    _mm_storeu_si128((__m128i *)at[3], _mm256_castsi256_si128(ln));
+    _mm_storeu_si128((__m128i *)at[4], _mm256_extracti128_si256(_mm256_or_si256(dg, ln), 1));
+    nnue_step_attacks_x86(pos, at);
+}
+#undef NNUE_FILL_DIR
+#undef NNUE_SH
+#endif /* NNUE_HAVE_AVX2_DISPATCH */
+
+#if defined(NNUE_USE_AVX512)
+/* Two directions of the same fill at once (d1 in the lower four lanes, d2 in the upper).
+ * Shifts are rotations; the masks remove squares that wrap around any edge. */
+NNUE_AVX512_FN
+static NNUE_ALWAYS_INLINE __m512i nnue_fill2_avx512(__m512i s, __m512i empty, long long d1, U64 m1, long long d2, U64 m2) {
+#define NNUE_PAIR(x, y) _mm512_set_epi64(y, y, y, y, x, x, x, x)
+#define NNUE_OR_AND(a, b, c) _mm512_ternarylogic_epi64(a, b, c, 0xF8)     /* a | (b & c) */
+    const __m512i r1 = NNUE_PAIR(d1 & 63, d2 & 63), r2 = NNUE_PAIR(2 * d1 & 63, 2 * d2 & 63), r4 = NNUE_PAIR(4 * d1 & 63, 4 * d2 & 63);
+    const __m512i ok = NNUE_PAIR((long long)m1, (long long)m2);
+    const __m512i e1 = _mm512_and_si512(empty, ok);
+    const __m512i e2 = _mm512_and_si512(e1, _mm512_rolv_epi64(e1, r1));
+    const __m512i e4 = _mm512_and_si512(e2, _mm512_rolv_epi64(e2, r2));
+    s = NNUE_OR_AND(s, e1, _mm512_rolv_epi64(s, r1));
+    s = NNUE_OR_AND(s, e2, _mm512_rolv_epi64(s, r2));
+    s = NNUE_OR_AND(s, e4, _mm512_rolv_epi64(s, r4));
+    return _mm512_and_si512(_mm512_rolv_epi64(s, r1), ok);
+#undef NNUE_OR_AND
+#undef NNUE_PAIR
+}
+
+NNUE_AVX512_FN
+static inline void nnue_all_attacks_avx512(const S_BOARD *pos, U64 at[6][2]) {
+    const U64 R1 = ~0xFFULL, R8 = ~0xFF00000000000000ULL;     /* all squares except rank 1 / rank 8 */
+    const U64 *t = pos->byTypeBB;
+    const long long q = (long long)t[QUEEN], b = (long long)t[BISHOP], r = (long long)t[ROOK];
+    const __m512i own = _mm512_broadcast_i64x2(_mm_loadu_si128((const __m128i *)pos->byColorBB));
+    const __m512i empty = _mm512_set1_epi64((long long)~t[ALL_PIECES]);
+    const __m512i bq = _mm512_and_si512(own, _mm512_set_epi64(q, q, b, b, q, q, b, b));
+    const __m512i rq = _mm512_and_si512(own, _mm512_set_epi64(q, q, r, r, q, q, r, r));
+    const __m512i d = _mm512_or_si512(nnue_fill2_avx512(bq, empty,  9, NNUE_A_FILE & R1,  7, NNUE_H_FILE & R1),
+                                      nnue_fill2_avx512(bq, empty, -9, NNUE_H_FILE & R8, -7, NNUE_A_FILE & R8));
+    const __m512i l = _mm512_or_si512(nnue_fill2_avx512(rq, empty,  8, R1, -8, R8),
+                                      nnue_fill2_avx512(rq, empty,  1, NNUE_A_FILE, -1, NNUE_H_FILE));
+    const __m256i dg = _mm256_or_si256(_mm512_castsi512_si256(d), _mm512_extracti64x4_epi64(d, 1));
+    const __m256i ln = _mm256_or_si256(_mm512_castsi512_si256(l), _mm512_extracti64x4_epi64(l, 1));
+    _mm_storeu_si128((__m128i *)at[2], _mm256_castsi256_si128(dg));
+    _mm_storeu_si128((__m128i *)at[3], _mm256_castsi256_si128(ln));
+    _mm_storeu_si128((__m128i *)at[4], _mm256_extracti128_si256(_mm256_or_si256(dg, ln), 1));
+    nnue_step_attacks_x86(pos, at);
+}
+#endif /* NNUE_USE_AVX512 */
+#undef NNUE_A_FILE
+#undef NNUE_H_FILE
+#endif /* AVX-512 or AVX2 */
+
+#if defined(UNIVERSAL_BUILD)
+static void (*s_all_attacks)(const S_BOARD *pos, U64 at[6][2]) = nnue_all_attacks_table;
+#endif
+static inline void nnue_all_attacks(const S_BOARD *pos, U64 at[6][2]) {
+#if defined(UNIVERSAL_BUILD)
+    s_all_attacks(pos, at);
+#elif defined(NNUE_USE_AVX512)
+    nnue_all_attacks_avx512(pos, at);
+#else
+#if defined(NNUE_HAVE_AVX2_DISPATCH)
+    if (cpu_supports_avx2()) { nnue_all_attacks_avx2(pos, at); return; }
+#endif
+    nnue_all_attacks_table(pos, at);
+#endif
 }
 #endif
 
@@ -2723,6 +2848,13 @@ static inline void nnue_get_state(const S_BOARD *pos, NNUE_State *s) {
     const U64 *t = pos->byTypeBB;
     U64 at[6][2];
     nnue_all_attacks(pos, at);
+#ifdef PROBE_CHECK
+    for (int s = WHITE; s <= BLACK; s++) {
+        U64 x[6];
+        nnue_side_attacks(pos, s, t[ALL_PIECES], x);
+        for (int i = 0; i < 6; i++) if (x[i] != at[i][s]) { fprintf(stderr, "ATTACK MISMATCH\n"); abort(); }
+    }
+#endif
     memcpy(s->pieces, pos->pieces, sizeof(s->pieces));
     s->p0  = t[PAWN]   | t[BISHOP] | t[QUEEN];
     s->p1  = t[KNIGHT] | t[BISHOP] | t[KING];
@@ -2746,11 +2878,15 @@ typedef struct {
     const NNUE_ThrT *tadd[NNUE_MAX_THR], *tsub[NNUE_MAX_THR];
 } NNUE_Rows;
 
+#if NNUE_THR_WIDTH % 256 || NNUE_THR_WIDTH > NNUE_HIDDEN_SIZE
+#error "NNUE_THR_WIDTH must be a multiple of 256, at most NNUE_HIDDEN_SIZE"
+#endif
+
 /* dst = src + piece rows + threat rows, one pass over register-sized tiles */
+#if defined(NNUE_USE_NEON)
 static inline void nnue_apply_mixed(int16_t *dst, const int16_t *src,
                                     const int16_t *const *add, int na, const int16_t *const *sub, int ns,
                                     const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts) {
-#if defined(NNUE_USE_NEON)
     for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 128) {
         int16x8_t r[16];
         NNUE_UNROLL for (int k = 0; k < 16; k++) r[k] = vld1q_s16(src + base + 8 * k);
@@ -2766,14 +2902,230 @@ static inline void nnue_apply_mixed(int16_t *dst, const int16_t *src,
                 r[2*k] = vsubw_s8(r[2*k], vget_low_s8(v)); r[2*k+1] = vsubw_high_s8(r[2*k+1], v); } }
         NNUE_UNROLL for (int k = 0; k < 16; k++) vst1q_s16(dst + base + 8 * k, r[k]);
     }
+}
 #else
+static inline void nnue_apply_mixed_scalar(int16_t *dst, const int16_t *src,
+                                    const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                    const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts) {
     if (dst != src) memcpy(dst, src, NNUE_HIDDEN_SIZE * sizeof(int16_t));
     for (int a = 0; a < na; a++)  for (int i = 0; i < NNUE_HIDDEN_SIZE; i++) dst[i] = (int16_t)(dst[i] + add[a][i]);
     for (int a = 0; a < ns; a++)  for (int i = 0; i < NNUE_HIDDEN_SIZE; i++) dst[i] = (int16_t)(dst[i] - sub[a][i]);
     for (int a = 0; a < nta; a++) for (int i = 0; i < NNUE_THR_WIDTH; i++) dst[i] = (int16_t)(dst[i] + tadd[a][i]);
     for (int a = 0; a < nts; a++) for (int i = 0; i < NNUE_THR_WIDTH; i++) dst[i] = (int16_t)(dst[i] - tsub[a][i]);
+}
+
+#if defined(NNUE_X86_THREATS)
+/* The _fwd kernels also return their half (or, for both sides, all) of the fast forward
+ * pass: sum of u * u * out_w with u = clamp(acc, 0, QA). */
+typedef int16_t NNUE_OutT;
+#define NNUE_OUT_ROW(b) g_weights->out_w[b]
+#define NNUE_MIXED_FWD_ARGS                                                                            \
+        int16_t *dst, const int16_t *src,                                                              \
+        const int16_t *const *add, int na, const int16_t *const *sub, int ns,                          \
+        const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts, const NNUE_OutT *w
+#define NNUE_MIXED_FWD_CACHE_ARGS                                                                      \
+        int16_t *dst, int16_t *cache,                                                                  \
+        const int16_t *const *add, int na, const int16_t *const *sub, int ns,                          \
+        const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts, const NNUE_OutT *w
+#define NNUE_BOTH_FWD_ARGS                                                                             \
+        int16_t *NNUE_RESTRICT da, const int16_t *NNUE_RESTRICT sa, const NNUE_Rows *NNUE_RESTRICT ra, const NNUE_OutT *NNUE_RESTRICT wa, \
+        int16_t *NNUE_RESTRICT db, const int16_t *NNUE_RESTRICT sb, const NNUE_Rows *NNUE_RESTRICT rb, const NNUE_OutT *NNUE_RESTRICT wb, \
+        int na, int ns, int nta, int nts
+
+#if defined(NNUE_HAVE_AVX2_DISPATCH)
+/* AVX2: 8 registers of 16 lanes per tile */
+NNUE_AVX2_FN
+static NNUE_ALWAYS_INLINE int32_t nnue_mixed_avx2_n(int16_t *dst, int16_t *cache, const int16_t *src,
+                                           const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                           const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts,
+                                           const int16_t *w) {
+    const __m256i zero = _mm256_setzero_si256(), qa = _mm256_set1_epi16(NNUE_QA);
+    __m256i s[4] = { zero, zero, zero, zero };
+    for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 16 * 8) {
+        __m256i r[8];
+        NNUE_UNROLL for (int k = 0; k < 8; k++) r[k] = _mm256_loadu_si256((const __m256i *)(src + base + 16 * k));
+        for (int a = 0; a < na; a++) { const int16_t *x = add[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) r[k] = _mm256_add_epi16(r[k], _mm256_loadu_si256((const __m256i *)(x + 16 * k))); }
+        for (int a = 0; a < ns; a++) { const int16_t *x = sub[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) r[k] = _mm256_sub_epi16(r[k], _mm256_loadu_si256((const __m256i *)(x + 16 * k))); }
+        if (base < NNUE_THR_WIDTH) {
+            for (int a = 0; a < nta; a++) { const int8_t *x = tadd[a] + base;
+                NNUE_UNROLL for (int k = 0; k < 8; k++) r[k] = _mm256_add_epi16(r[k], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(x + 16 * k)))); }
+            for (int a = 0; a < nts; a++) { const int8_t *x = tsub[a] + base;
+                NNUE_UNROLL for (int k = 0; k < 8; k++) r[k] = _mm256_sub_epi16(r[k], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(x + 16 * k)))); }
+        }
+        NNUE_UNROLL for (int k = 0; k < 8; k++) {
+            _mm256_storeu_si256((__m256i *)(dst + base + 16 * k), r[k]);
+            if (cache) _mm256_storeu_si256((__m256i *)(cache + base + 16 * k), r[k]);
+            if (w) {
+                const __m256i u = _mm256_min_epi16(_mm256_max_epi16(r[k], zero), qa);
+                s[k & 3] = _mm256_add_epi32(s[k & 3], _mm256_madd_epi16(_mm256_mullo_epi16(u, _mm256_loadu_si256((const __m256i *)(w + base + 16 * k))), u));
+            }
+        }
+    }
+    return w ? nnue_hsum_epi32_avx2(_mm256_add_epi32(_mm256_add_epi32(s[0], s[1]), _mm256_add_epi32(s[2], s[3]))) : 0;
+}
+NNUE_AVX2_FN
+static NNUE_NOINLINE void nnue_apply_mixed_avx2(int16_t *dst, const int16_t *src,
+                                    const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                    const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts) {
+    nnue_mixed_avx2_n(dst, NULL, src, add, na, sub, ns, tadd, nta, tsub, nts, NULL);
+}
+#if !NNUE_PAIRWISE
+NNUE_AVX2_FN
+static NNUE_NOINLINE int32_t nnue_apply_mixed_fwd_avx2(NNUE_MIXED_FWD_ARGS) {
+    if (na == 1 && ns == 1) return nnue_mixed_avx2_n(dst, NULL, src, add, 1, sub, 1, tadd, nta, tsub, nts, w);
+    if (na == 1 && ns == 2) return nnue_mixed_avx2_n(dst, NULL, src, add, 1, sub, 2, tadd, nta, tsub, nts, w);
+    return nnue_mixed_avx2_n(dst, NULL, src, add, na, sub, ns, tadd, nta, tsub, nts, w);
+}
+NNUE_AVX2_FN
+static NNUE_NOINLINE int32_t nnue_apply_mixed_fwd_cache_avx2(NNUE_MIXED_FWD_CACHE_ARGS) {
+    return nnue_mixed_avx2_n(dst, cache, cache, add, na, sub, ns, tadd, nta, tsub, nts, w);
+}
+NNUE_AVX2_FN
+static NNUE_ALWAYS_INLINE int32_t nnue_both_avx2_n(NNUE_BOTH_FWD_ARGS) {
+    const __m256i zero = _mm256_setzero_si256(), qa = _mm256_set1_epi16(NNUE_QA);
+    __m256i s[4] = { zero, zero, zero, zero };
+    for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 16 * 4) {
+        __m256i a[4], b[4];
+        NNUE_UNROLL for (int k = 0; k < 4; k++) { a[k] = _mm256_loadu_si256((const __m256i *)(sa + base + 16 * k)); b[k] = _mm256_loadu_si256((const __m256i *)(sb + base + 16 * k)); }
+        NNUE_UNROLL for (int i = 0; i < na; i++) { const int16_t *x = ra->add[i] + base, *y = rb->add[i] + base;
+            NNUE_UNROLL for (int k = 0; k < 4; k++) { a[k] = _mm256_add_epi16(a[k], _mm256_loadu_si256((const __m256i *)(x + 16 * k))); b[k] = _mm256_add_epi16(b[k], _mm256_loadu_si256((const __m256i *)(y + 16 * k))); } }
+        NNUE_UNROLL for (int i = 0; i < ns; i++) { const int16_t *x = ra->sub[i] + base, *y = rb->sub[i] + base;
+            NNUE_UNROLL for (int k = 0; k < 4; k++) { a[k] = _mm256_sub_epi16(a[k], _mm256_loadu_si256((const __m256i *)(x + 16 * k))); b[k] = _mm256_sub_epi16(b[k], _mm256_loadu_si256((const __m256i *)(y + 16 * k))); } }
+        if (base < NNUE_THR_WIDTH) {
+            for (int i = 0; i < nta; i++) { const int8_t *x = ra->tadd[i] + base, *y = rb->tadd[i] + base;
+                NNUE_UNROLL for (int k = 0; k < 4; k++) { a[k] = _mm256_add_epi16(a[k], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(x + 16 * k)))); b[k] = _mm256_add_epi16(b[k], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(y + 16 * k)))); } }
+            for (int i = 0; i < nts; i++) { const int8_t *x = ra->tsub[i] + base, *y = rb->tsub[i] + base;
+                NNUE_UNROLL for (int k = 0; k < 4; k++) { a[k] = _mm256_sub_epi16(a[k], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(x + 16 * k)))); b[k] = _mm256_sub_epi16(b[k], _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(y + 16 * k)))); } }
+        }
+        NNUE_UNROLL for (int k = 0; k < 4; k++) {
+            _mm256_storeu_si256((__m256i *)(da + base + 16 * k), a[k]);
+            _mm256_storeu_si256((__m256i *)(db + base + 16 * k), b[k]);
+            const __m256i u = _mm256_min_epi16(_mm256_max_epi16(a[k], zero), qa), v = _mm256_min_epi16(_mm256_max_epi16(b[k], zero), qa);
+            s[k & 1]       = _mm256_add_epi32(s[k & 1],       _mm256_madd_epi16(_mm256_mullo_epi16(u, _mm256_loadu_si256((const __m256i *)(wa + base + 16 * k))), u));
+            s[2 + (k & 1)] = _mm256_add_epi32(s[2 + (k & 1)], _mm256_madd_epi16(_mm256_mullo_epi16(v, _mm256_loadu_si256((const __m256i *)(wb + base + 16 * k))), v));
+        }
+    }
+    return nnue_hsum_epi32_avx2(_mm256_add_epi32(_mm256_add_epi32(s[0], s[1]), _mm256_add_epi32(s[2], s[3])));
+}
+NNUE_AVX2_FN
+static NNUE_NOINLINE int32_t nnue_apply_both_fwd_avx2(NNUE_BOTH_FWD_ARGS) {
+    if (na == 1 && ns == 1) return nnue_both_avx2_n(da, sa, ra, wa, db, sb, rb, wb, 1, 1, nta, nts);
+    if (na == 1 && ns == 2) return nnue_both_avx2_n(da, sa, ra, wa, db, sb, rb, wb, 1, 2, nta, nts);
+    return nnue_both_avx2_n(da, sa, ra, wa, db, sb, rb, wb, na, ns, nta, nts);
+}
+#endif /* !NNUE_PAIRWISE */
+#endif /* NNUE_HAVE_AVX2_DISPATCH */
+
+#if defined(NNUE_USE_AVX512)
+/* AVX-512: 16 registers of 32 lanes per tile, or 8 if the threat rows end inside that */
+#define NNUE_THR_TILE_512 (NNUE_THR_WIDTH % 512 ? 8 : 16)
+NNUE_AVX512_FN
+static NNUE_ALWAYS_INLINE int32_t nnue_mixed_avx512_n(int16_t *dst, int16_t *cache, const int16_t *src,
+                                           const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                           const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts,
+                                           const int16_t *w) {
+    const __m512i zero = _mm512_setzero_si512(), qa = _mm512_set1_epi16(NNUE_QA);
+    __m512i s[4] = { zero, zero, zero, zero };
+    for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 32 * NNUE_THR_TILE_512) {
+        __m512i r[NNUE_THR_TILE_512];
+        NNUE_UNROLL for (int k = 0; k < NNUE_THR_TILE_512; k++) r[k] = _mm512_loadu_si512((const void *)(src + base + 32 * k));
+        for (int a = 0; a < na; a++) { const int16_t *x = add[a] + base;
+            NNUE_UNROLL for (int k = 0; k < NNUE_THR_TILE_512; k++) r[k] = _mm512_add_epi16(r[k], _mm512_loadu_si512((const void *)(x + 32 * k))); }
+        for (int a = 0; a < ns; a++) { const int16_t *x = sub[a] + base;
+            NNUE_UNROLL for (int k = 0; k < NNUE_THR_TILE_512; k++) r[k] = _mm512_sub_epi16(r[k], _mm512_loadu_si512((const void *)(x + 32 * k))); }
+        if (base < NNUE_THR_WIDTH) {
+            for (int a = 0; a < nta; a++) { const int8_t *x = tadd[a] + base;
+                NNUE_UNROLL for (int k = 0; k < NNUE_THR_TILE_512; k++) r[k] = _mm512_add_epi16(r[k], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i *)(x + 32 * k)))); }
+            for (int a = 0; a < nts; a++) { const int8_t *x = tsub[a] + base;
+                NNUE_UNROLL for (int k = 0; k < NNUE_THR_TILE_512; k++) r[k] = _mm512_sub_epi16(r[k], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i *)(x + 32 * k)))); }
+        }
+        NNUE_UNROLL for (int k = 0; k < NNUE_THR_TILE_512; k++) {
+            _mm512_storeu_si512((void *)(dst + base + 32 * k), r[k]);
+            if (cache) _mm512_storeu_si512((void *)(cache + base + 32 * k), r[k]);
+            if (w) {
+                const __m512i u = _mm512_min_epi16(_mm512_max_epi16(r[k], zero), qa);
+                s[k & 3] = _mm512_add_epi32(s[k & 3], _mm512_madd_epi16(_mm512_mullo_epi16(u, _mm512_loadu_si512((const void *)(w + base + 32 * k))), u));
+            }
+        }
+    }
+    return w ? _mm512_reduce_add_epi32(_mm512_add_epi32(_mm512_add_epi32(s[0], s[1]), _mm512_add_epi32(s[2], s[3]))) : 0;
+}
+NNUE_AVX512_FN
+static NNUE_NOINLINE void nnue_apply_mixed_avx512(int16_t *dst, const int16_t *src,
+                                    const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                    const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts) {
+    nnue_mixed_avx512_n(dst, NULL, src, add, na, sub, ns, tadd, nta, tsub, nts, NULL);
+}
+#if !NNUE_PAIRWISE
+NNUE_AVX512_FN
+static NNUE_NOINLINE int32_t nnue_apply_mixed_fwd_avx512(NNUE_MIXED_FWD_ARGS) {
+    if (na == 1 && ns == 1) return nnue_mixed_avx512_n(dst, NULL, src, add, 1, sub, 1, tadd, nta, tsub, nts, w);
+    if (na == 1 && ns == 2) return nnue_mixed_avx512_n(dst, NULL, src, add, 1, sub, 2, tadd, nta, tsub, nts, w);
+    return nnue_mixed_avx512_n(dst, NULL, src, add, na, sub, ns, tadd, nta, tsub, nts, w);
+}
+NNUE_AVX512_FN
+static NNUE_NOINLINE int32_t nnue_apply_mixed_fwd_cache_avx512(NNUE_MIXED_FWD_CACHE_ARGS) {
+    return nnue_mixed_avx512_n(dst, cache, cache, add, na, sub, ns, tadd, nta, tsub, nts, w);
+}
+NNUE_AVX512_FN
+static NNUE_ALWAYS_INLINE int32_t nnue_both_avx512_n(NNUE_BOTH_FWD_ARGS) {
+    const __m512i zero = _mm512_setzero_si512(), qa = _mm512_set1_epi16(NNUE_QA);
+    __m512i s[4] = { zero, zero, zero, zero };
+    for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 32 * 8) {
+        __m512i a[8], b[8];
+        NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = _mm512_loadu_si512((const void *)(sa + base + 32 * k)); b[k] = _mm512_loadu_si512((const void *)(sb + base + 32 * k)); }
+        NNUE_UNROLL for (int i = 0; i < na; i++) { const int16_t *x = ra->add[i] + base, *y = rb->add[i] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = _mm512_add_epi16(a[k], _mm512_loadu_si512((const void *)(x + 32 * k))); b[k] = _mm512_add_epi16(b[k], _mm512_loadu_si512((const void *)(y + 32 * k))); } }
+        NNUE_UNROLL for (int i = 0; i < ns; i++) { const int16_t *x = ra->sub[i] + base, *y = rb->sub[i] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = _mm512_sub_epi16(a[k], _mm512_loadu_si512((const void *)(x + 32 * k))); b[k] = _mm512_sub_epi16(b[k], _mm512_loadu_si512((const void *)(y + 32 * k))); } }
+        if (base < NNUE_THR_WIDTH) {
+            for (int i = 0; i < nta; i++) { const int8_t *x = ra->tadd[i] + base, *y = rb->tadd[i] + base;
+                NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = _mm512_add_epi16(a[k], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i *)(x + 32 * k)))); b[k] = _mm512_add_epi16(b[k], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i *)(y + 32 * k)))); } }
+            for (int i = 0; i < nts; i++) { const int8_t *x = ra->tsub[i] + base, *y = rb->tsub[i] + base;
+                NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = _mm512_sub_epi16(a[k], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i *)(x + 32 * k)))); b[k] = _mm512_sub_epi16(b[k], _mm512_cvtepi8_epi16(_mm256_loadu_si256((const __m256i *)(y + 32 * k)))); } }
+        }
+        NNUE_UNROLL for (int k = 0; k < 8; k++) {
+            _mm512_storeu_si512((void *)(da + base + 32 * k), a[k]);
+            _mm512_storeu_si512((void *)(db + base + 32 * k), b[k]);
+            const __m512i u = _mm512_min_epi16(_mm512_max_epi16(a[k], zero), qa), v = _mm512_min_epi16(_mm512_max_epi16(b[k], zero), qa);
+            s[k & 1]       = _mm512_add_epi32(s[k & 1],       _mm512_madd_epi16(_mm512_mullo_epi16(u, _mm512_loadu_si512((const void *)(wa + base + 32 * k))), u));
+            s[2 + (k & 1)] = _mm512_add_epi32(s[2 + (k & 1)], _mm512_madd_epi16(_mm512_mullo_epi16(v, _mm512_loadu_si512((const void *)(wb + base + 32 * k))), v));
+        }
+    }
+    return _mm512_reduce_add_epi32(_mm512_add_epi32(_mm512_add_epi32(s[0], s[1]), _mm512_add_epi32(s[2], s[3])));
+}
+NNUE_AVX512_FN
+static NNUE_NOINLINE int32_t nnue_apply_both_fwd_avx512(NNUE_BOTH_FWD_ARGS) {
+    if (na == 1 && ns == 1) return nnue_both_avx512_n(da, sa, ra, wa, db, sb, rb, wb, 1, 1, nta, nts);
+    if (na == 1 && ns == 2) return nnue_both_avx512_n(da, sa, ra, wa, db, sb, rb, wb, 1, 2, nta, nts);
+    return nnue_both_avx512_n(da, sa, ra, wa, db, sb, rb, wb, na, ns, nta, nts);
+}
+#endif /* !NNUE_PAIRWISE */
+#endif /* NNUE_USE_AVX512 */
+#endif /* NNUE_X86_THREATS */
+
+#if defined(UNIVERSAL_BUILD)
+static void (*s_apply_mixed)(int16_t *dst, const int16_t *src,
+                             const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                             const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts) = nnue_apply_mixed_scalar;
+#endif
+static inline void nnue_apply_mixed(int16_t *dst, const int16_t *src,
+                                    const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                    const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts) {
+#if defined(UNIVERSAL_BUILD)
+    s_apply_mixed(dst, src, add, na, sub, ns, tadd, nta, tsub, nts);
+#elif defined(NNUE_USE_AVX512)
+    nnue_apply_mixed_avx512(dst, src, add, na, sub, ns, tadd, nta, tsub, nts);
+#else
+#if defined(NNUE_HAVE_AVX2_DISPATCH)
+    if (cpu_supports_avx2()) { nnue_apply_mixed_avx2(dst, src, add, na, sub, ns, tadd, nta, tsub, nts); return; }
+#endif
+    nnue_apply_mixed_scalar(dst, src, add, na, sub, ns, tadd, nta, tsub, nts);
 #endif
 }
+#endif
 
 #if defined(NNUE_USE_NEON) && !NNUE_PAIRWISE
 #if defined(__ARM_FEATURE_MATMUL_INT8) && NNUE_QA == 255
@@ -2916,6 +3268,29 @@ static NNUE_NOINLINE int32_t nnue_apply_both_fwd(int16_t *da, const int16_t *sa,
     return nnue_apply_both_fwd_n(da, sa, ra, wa, db, sb, rb, wb, na, ns, nta, nts);
 }
 #define NNUE_FUSED 1
+static inline int nnue_can_fuse(void) { return 1; }
+#elif defined(NNUE_X86_THREATS) && !NNUE_PAIRWISE
+#define NNUE_FUSED 1
+#if defined(UNIVERSAL_BUILD)
+/* NULL on CPUs without AVX2 */
+static int32_t (*s_apply_both_fwd)(NNUE_BOTH_FWD_ARGS) = NULL;
+static int32_t (*s_apply_mixed_fwd)(NNUE_MIXED_FWD_ARGS) = NULL;
+static int32_t (*s_apply_mixed_fwd_cache)(NNUE_MIXED_FWD_CACHE_ARGS) = NULL;
+static inline int nnue_can_fuse(void) { return s_apply_both_fwd != NULL; }
+#define nnue_apply_both_fwd       s_apply_both_fwd
+#define nnue_apply_mixed_fwd      s_apply_mixed_fwd
+#define nnue_apply_mixed_fwd_cache s_apply_mixed_fwd_cache
+#elif defined(NNUE_USE_AVX512)
+static inline int nnue_can_fuse(void) { return 1; }
+#define nnue_apply_both_fwd       nnue_apply_both_fwd_avx512
+#define nnue_apply_mixed_fwd      nnue_apply_mixed_fwd_avx512
+#define nnue_apply_mixed_fwd_cache nnue_apply_mixed_fwd_cache_avx512
+#else
+static inline int nnue_can_fuse(void) { return cpu_supports_avx2(); }
+#define nnue_apply_both_fwd       nnue_apply_both_fwd_avx2
+#define nnue_apply_mixed_fwd      nnue_apply_mixed_fwd_avx2
+#define nnue_apply_mixed_fwd_cache nnue_apply_mixed_fwd_cache_avx2
+#endif
 #else
 #define NNUE_FUSED 0
 #endif
@@ -2982,16 +3357,62 @@ static inline void nnue_rows(const uint32_t *NNUE_RESTRICT e, int n, uint32_t sq
 #endif
 }
 
+#if defined(NNUE_X86_THREATS)
+/* nnue_rows() eight at a time; both arrays have room for the overrun */
+#if !defined(NNUE_HAVE_AVX2_DISPATCH)
+#define NNUE_ROWS_FN NNUE_AVX512_FN
+#else
+#define NNUE_ROWS_FN NNUE_AVX2_FN
+#endif
+NNUE_ROWS_FN
+static NNUE_ALWAYS_INLINE void nnue_rows_avx2(const uint32_t *NNUE_RESTRICT e, int n, uint32_t sqx, uint32_t us,
+                                              uintptr_t base, uint32_t row_bytes, uintptr_t *NNUE_RESTRICT out) {
+    const __m256i vx = _mm256_set1_epi32((int)sqx), vu = _mm256_set1_epi32((int)(us << 9));
+    const __m256i m9 = _mm256_set1_epi32(0x1FF), side = _mm256_set1_epi32(0x200);
+    const __m256i vb = _mm256_set1_epi64x((long long)base), vr = _mm256_set1_epi64x(row_bytes);
+    int k = 0;
+    do {
+        const __m256i v = _mm256_loadu_si256((const __m256i *)(e + k));
+        const __m256i c = _mm256_xor_si256(_mm256_and_si256(v, side), vu);      /* 512 or 0; minus a quarter: 384 or 0 */
+        __m256i i = _mm256_add_epi32(_mm256_xor_si256(_mm256_and_si256(v, m9), vx), _mm256_srli_epi32(v, 10));
+        i = _mm256_add_epi32(i, _mm256_sub_epi32(c, _mm256_srli_epi32(c, 2)));
+        const __m256i lo = _mm256_cvtepu32_epi64(_mm256_castsi256_si128(i)), hi = _mm256_cvtepu32_epi64(_mm256_extracti128_si256(i, 1));
+        _mm256_storeu_si256((__m256i *)(out + k),     _mm256_add_epi64(vb, _mm256_mul_epu32(lo, vr)));
+        _mm256_storeu_si256((__m256i *)(out + k + 4), _mm256_add_epi64(vb, _mm256_mul_epu32(hi, vr)));
+        k += 8;
+    } while (k < n);
+}
+#endif
+
+#define NNUE_DELTA_ROWS_BODY(ROWS) do {                                                                        \
+    /* piece codes hold the type as 1..6, so both tables are addressed one type (64 rows) early */             \
+    const uint32_t sqx = (uint32_t)((us == WHITE ? 0 : 56) ^ flip), pr = NNUE_HIDDEN_SIZE * sizeof(int16_t);   \
+    const uintptr_t pb = (uintptr_t)(g_weights->ft_w + (size_t)bkt * NNUE_INPUT_SIZE * NNUE_HIDDEN_SIZE) - (uintptr_t)64 * pr; \
+    const uintptr_t tb = (uintptr_t)g_weights->thr_w - (uintptr_t)64 * NNUE_THR_WIDTH;                         \
+    const uint32_t u = us != WHITE;                                                                            \
+    ROWS(d->add,  d->na,  sqx, u, pb, pr, (uintptr_t *)r->add);                                                \
+    ROWS(d->sub,  d->ns,  sqx, u, pb, pr, (uintptr_t *)r->sub);                                                \
+    ROWS(d->tadd, d->nta, sqx, u, tb, NNUE_THR_WIDTH, (uintptr_t *)r->tadd);                                   \
+    ROWS(d->tsub, d->nts, sqx, u, tb, NNUE_THR_WIDTH, (uintptr_t *)r->tsub);                                   \
+} while (0)
+
+#if defined(NNUE_X86_THREATS)
+NNUE_ROWS_FN
+static NNUE_NOINLINE void nnue_delta_rows_avx2(int us, int flip, int bkt, const NNUE_Delta *d, NNUE_Rows *r) {
+    NNUE_DELTA_ROWS_BODY(nnue_rows_avx2);
+}
+#endif
+
 static inline void nnue_delta_rows(int us, int flip, int bkt, const NNUE_Delta *d, NNUE_Rows *r) {
-    /* piece codes hold the type as 1..6, so both tables are addressed one type (64 rows) early */
-    const uint32_t sqx = (uint32_t)((us == WHITE ? 0 : 56) ^ flip), pr = NNUE_HIDDEN_SIZE * sizeof(int16_t);
-    const uintptr_t pb = (uintptr_t)(g_weights->ft_w + (size_t)bkt * NNUE_INPUT_SIZE * NNUE_HIDDEN_SIZE) - (uintptr_t)64 * pr;
-    const uintptr_t tb = (uintptr_t)g_weights->thr_w - (uintptr_t)64 * NNUE_THR_WIDTH;
-    const uint32_t u = us != WHITE;
-    nnue_rows(d->add,  d->na,  sqx, u, pb, pr, (uintptr_t *)r->add);
-    nnue_rows(d->sub,  d->ns,  sqx, u, pb, pr, (uintptr_t *)r->sub);
-    nnue_rows(d->tadd, d->nta, sqx, u, tb, NNUE_THR_WIDTH, (uintptr_t *)r->tadd);
-    nnue_rows(d->tsub, d->nts, sqx, u, tb, NNUE_THR_WIDTH, (uintptr_t *)r->tsub);
+#if defined(UNIVERSAL_BUILD) && defined(NNUE_X86_THREATS)
+    if (s_all_attacks != nnue_all_attacks_table) { nnue_delta_rows_avx2(us, flip, bkt, d, r); return; }
+#elif defined(NNUE_USE_AVX512)
+    nnue_delta_rows_avx2(us, flip, bkt, d, r);
+    return;
+#elif defined(NNUE_HAVE_AVX2_DISPATCH)
+    if (cpu_supports_avx2()) { nnue_delta_rows_avx2(us, flip, bkt, d, r); return; }
+#endif
+    NNUE_DELTA_ROWS_BODY(nnue_rows);
 }
 
 /* Move an accumulator from the position described by `o` to the one described by `n`. */
@@ -3062,10 +3483,12 @@ static int nnue_update_threat_acc(S_BOARD *pos, int ply, int stm, int bucket) {
                 return nnue_acc_1add_1sub_forward(cur->accumulation[stm], x->accumulation[stm], u.add[0], u.sub[0],
                                                   cur->accumulation[oth], x->accumulation[oth], t.add[0], t.sub[0], bucket);
 #if NNUE_FUSED
-            const NNUE_OutT *w = NNUE_OUT_ROW(bucket);
-            int32_t s = nnue_apply_both_fwd(cur->accumulation[stm], x->accumulation[stm], &u, w,
-                                            cur->accumulation[oth], x->accumulation[oth], &t, w + NNUE_HIDDEN_SIZE, d.na, d.ns, d.nta, d.nts);
-            return nnue_finish(s, bucket);
+            if (nnue_can_fuse()) {
+                const NNUE_OutT *w = NNUE_OUT_ROW(bucket);
+                int32_t s = nnue_apply_both_fwd(cur->accumulation[stm], x->accumulation[stm], &u, w,
+                                                cur->accumulation[oth], x->accumulation[oth], &t, w + NNUE_HIDDEN_SIZE, d.na, d.ns, d.nta, d.nts);
+                return nnue_finish(s, bucket);
+            }
 #endif
         }
         nnue_apply_mixed(cur->accumulation[stm], x->accumulation[stm], u.add, d.na, u.sub, d.ns, u.tadd, d.nta, u.tsub, d.nts);
@@ -3075,7 +3498,7 @@ static int nnue_update_threat_acc(S_BOARD *pos, int ply, int stm, int bucket) {
 
 #if NNUE_FUSED
     /* One side changed king bucket or mirror (or has another ancestor): still one pass per side */
-    if (!g_out_needs_exact && todo[WHITE] && todo[BLACK]) {
+    if (!g_out_needs_exact && nnue_can_fuse() && todo[WHITE] && todo[BLACK]) {
         int32_t s = 0;
         for (int c = WHITE; c <= BLACK; c++) {
             const NNUE_OutT *w = NNUE_OUT_ROW(bucket) + (c == stm ? 0 : NNUE_HIDDEN_SIZE);
@@ -3412,6 +3835,15 @@ int nnue_init(const char *path) {
         s_acc_1add_1sub_fwd = nnue_acc_1add_1sub_forward_avx512;
         s_acc_1add_2sub_fwd = nnue_acc_1add_2sub_forward_avx512;
         s_forward           = g_out_needs_exact ? nnue_forward_exact_avx512 : nnue_forward_avx512;
+#if NNUE_THREATS && defined(NNUE_X86_THREATS)
+        s_all_attacks       = nnue_all_attacks_avx512;
+        s_apply_mixed       = nnue_apply_mixed_avx512;
+#if NNUE_FUSED
+        s_apply_both_fwd        = nnue_apply_both_fwd_avx512;
+        s_apply_mixed_fwd       = nnue_apply_mixed_fwd_avx512;
+        s_apply_mixed_fwd_cache = nnue_apply_mixed_fwd_cache_avx512;
+#endif
+#endif
     } else if (g_cpu_tier == ARCH_AVX2 || g_cpu_tier == ARCH_AVX2_BMI2) {
         s_acc_apply         = nnue_acc_apply_avx2;
         s_acc_apply_finny   = nnue_acc_apply_finny_avx2;
@@ -3420,6 +3852,15 @@ int nnue_init(const char *path) {
         s_acc_1add_1sub_fwd = nnue_acc_1add_1sub_forward_avx2;
         s_acc_1add_2sub_fwd = nnue_acc_1add_2sub_forward_avx2;
         s_forward           = g_out_needs_exact ? nnue_forward_exact_avx2 : nnue_forward_avx2;
+#if NNUE_THREATS && defined(NNUE_X86_THREATS)
+        s_all_attacks       = nnue_all_attacks_avx2;
+        s_apply_mixed       = nnue_apply_mixed_avx2;
+#if NNUE_FUSED
+        s_apply_both_fwd        = nnue_apply_both_fwd_avx2;
+        s_apply_mixed_fwd       = nnue_apply_mixed_fwd_avx2;
+        s_apply_mixed_fwd_cache = nnue_apply_mixed_fwd_cache_avx2;
+#endif
+#endif
     } else {
         s_acc_apply         = nnue_acc_apply_scalar;
         s_acc_apply_finny   = nnue_acc_apply_finny_scalar;
@@ -3428,6 +3869,15 @@ int nnue_init(const char *path) {
         s_acc_1add_1sub_fwd = nnue_acc_1add_1sub_forward_scalar;
         s_acc_1add_2sub_fwd = nnue_acc_1add_2sub_forward_scalar;
         s_forward           = nnue_forward_scalar;
+#if NNUE_THREATS && defined(NNUE_X86_THREATS)
+        s_all_attacks       = nnue_all_attacks_table;
+        s_apply_mixed       = nnue_apply_mixed_scalar;
+#if NNUE_FUSED
+        s_apply_both_fwd        = NULL;
+        s_apply_mixed_fwd       = NULL;
+        s_apply_mixed_fwd_cache = NULL;
+#endif
+#endif
     }
 #endif
     if (old) nnue_aligned_free(old);

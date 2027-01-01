@@ -871,4 +871,44 @@ Promoted **`goob4_thr7_w512_warm_8B`** on the STC result (`+13.71 ± 6.86` Elo o
 * **Code:** engine and trainer support merged into `main`; `NNUE_THREATS=7` and `NNUE_THR_WIDTH=512` are the makefile defaults.
 * **New baseline for matches:** `tools/sprt/bin/GOOB-4-thr7w512-8B`.
 * **Verification:** rebuilt `native`, `apple-silicon` and `datagen` with the new net embedded. `bench.py 12` = `746,543` and built-in `bench 12` = `1,318,891` nodes on both builds. TT tests 7/7, `test_incremental` 15/15, `perft 4` = `197,281`, and the mate, stalemate, 4-thread and clock checks pass.
-* **Open before an x86 release:** the fast accumulator code exists only for ARM NEON. x86 builds search the same nodes but use plain loops for the threat rows, whose speed has not been measured, so the Elo results above hold for Apple Silicon only.
+* **Open before an x86 release:** a match on an x86 CPU, where the threat net costs more speed than on Apple Silicon (see below). The Elo results above hold for Apple Silicon only.
+
+### AVX2 and AVX-512 threat kernels (2027-01-01)
+
+The promoted code had fast threat updates for ARM NEON only; x86 builds used plain loops. This adds AVX2 and AVX-512 versions of the attack maps, the row addresses, the accumulator update and the fused update + forward pass. It is a speed change only: every build searches the same nodes, and the ARM machine code is unchanged.
+
+| Build | How it was run | Nodes | Expected |
+| :--- | :--- | ---: | ---: |
+| `x86-64-v3` | Rosetta | `473,027` (`bench 10`) | `473,027` |
+| `universal`, AVX2 tier | Rosetta | `473,027` (`bench 10`) | `473,027` |
+| `x86-64-v2`, AVX2 found at run time | Rosetta | `473,027` (`bench 10`) | `473,027` |
+| `universal` and `x86-64-v2` without AVX2 | Rosetta | `118,204` (`bench 8`) | `118,204` |
+| `x86-64-v4` kernels | lowered to AVX2, Rosetta | `473,027` (`bench 10`) | `473,027` |
+| `universal`, AVX-512 tier | lowered to AVX2, Rosetta | `473,027` (`bench 10`) | `473,027` |
+| threat set 3, `W=1024`, v3 and v4 | as above | `487,420` (`bench 10`) | `487,420` (ARM) |
+| `NNUE_THREATS=0`, previous net, v3 | Rosetta | `851,145` (`bench 11`) | `851,145` (ARM) |
+
+* **AVX-512 on the Mac:** the compiler's intermediate code was retargeted to AVX2, with its two AVX-512-only operations replaced by equivalents. The laptop below then ran the real AVX-512 code.
+* **Other checks on the Mac:** `test_incremental` 15/15 for AVX2 and lowered AVX-512. With `-DPROBE_CHECK` every attack map in a `bench 10` matches the table lookups for both. Mate, stalemate, 4-thread and clock checks pass. Pairwise builds compile only (no such net with threats exists).
+
+**On a real x86 CPU:** Intel i5-1135G7 laptop (AVX2, AVX-512), Linux Mint 22.3, GCC 13.3, mains power, `bench 12`, 10 alternating pairs per build. Every build searches `1,318,891` nodes.
+
+| Build | Plain loops (knps) | New kernels (knps) | Speed-up (median of pairs) |
+| :--- | ---: | ---: | ---: |
+| `native` (AVX-512) | 1,042 | 1,483 | **`+42%`** |
+| `universal` (picks AVX-512) | 801 | 1,489 | **`+84%`** |
+| `x86-64-v4` | 1,234 | 1,489 | **`+21%`** |
+| `x86-64-v3` (AVX2) | 1,071 | 1,375 | **`+29%`** |
+| `x86-64-v2` (AVX2 found at run time) | 814 | 1,349 | **`+65%`** |
+
+With real AVX-512, `test_incremental` passes 15/15, a `-DPROBE_CHECK` `bench 11` finds no attack-map mismatch, and the mate, stalemate, 4-thread and clock checks pass. No match was played: the change gives identical nodes and leaves the ARM machine code unchanged.
+
+**Cost of the threat net on that CPU** (`bench 13`, 8 pairs, against the Phase 3.6 net built with `NNUE_THREATS=0`):
+
+| Build | Previous net (knps) | Threat net (knps) | Change |
+| :--- | ---: | ---: | ---: |
+| AVX-512 (`native`) | 1,963 | 1,493 | `-25.3%` |
+| AVX2 (`x86-64-v3`) | 1,908 | 1,364 | `-28.5%` |
+| Apple M5, for comparison | 3,269 | 2,598 | `-20.5%` |
+
+* **What that may mean:** on the M5, `+40` Elo at equal nodes became `+14` at `5+0.05`, so the slowdown cost about 26 Elo. Scaling that loss with the logarithm of the speed gives roughly `+6` Elo on this CPU with AVX-512 and about `+1` to `+2` with AVX2. This is an estimate with wide error, not a result; a match on x86 would settle it.
