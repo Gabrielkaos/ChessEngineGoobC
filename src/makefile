@@ -163,11 +163,14 @@ NNUE_MIRROR       ?= 1
 NNUE_KING_BUCKETS ?= 4
 NNUE_HIDDEN_SIZE  ?= 1024
 NNUE_PAIRWISE     ?= 0
+# Threat inputs (board.h). Older nets without them need NNUE_THREATS=0.
+NNUE_THREATS      ?= 7
+NNUE_THR_WIDTH    ?= 512
 
 # ---------------------------------------------------------------------------
 # Common compiler flags (ISA-neutral)
 # ---------------------------------------------------------------------------
-BASE_CFLAGS := -O3 $(LTO_FLAG) $(THREAD_FLAGS) -MMD -MP $(PLATFORM_FLAGS) -DEVALFILE=\"$(EVALFILE)\" -DNNUE_MIRROR=$(NNUE_MIRROR) -DNNUE_KING_BUCKETS=$(NNUE_KING_BUCKETS) -DNNUE_HIDDEN_SIZE=$(NNUE_HIDDEN_SIZE) -DNNUE_PAIRWISE=$(NNUE_PAIRWISE)
+BASE_CFLAGS := -O3 $(LTO_FLAG) $(THREAD_FLAGS) -MMD -MP $(PLATFORM_FLAGS) -DEVALFILE=\"$(EVALFILE)\" -DNNUE_MIRROR=$(NNUE_MIRROR) -DNNUE_KING_BUCKETS=$(NNUE_KING_BUCKETS) -DNNUE_HIDDEN_SIZE=$(NNUE_HIDDEN_SIZE) -DNNUE_PAIRWISE=$(NNUE_PAIRWISE) -DNNUE_THREATS=$(NNUE_THREATS) -DNNUE_THR_WIDTH=$(NNUE_THR_WIDTH)
 
 # Trace search heuristic tracking
 TRACE ?= 0

@@ -37,6 +37,13 @@
  *     1-add/1-sub incremental updates. Moves where a king crosses a mirror or
  *     bucket boundary set dp->refresh[side] and trigger a single-perspective
  *     Finny-table differential refresh against pos->search->nnue_cache.
+ *   - Threat inputs (NNUE_THREATS, default 7): for every non-king piece, which enemy
+ *     piece types attack it and whether an own pawn defends it.
+ *       index = code * 768 + color * 384 + piece * 64 + (sq ^ flip)   (no king bucket)
+ *       code 0..5 = attacked by P N B R Q K, 6 = defended by a pawn; 5,376 features
+ *     Rows are int8 at scale QA and feed only the first NNUE_THR_WIDTH (512) neurons.
+ *     Each accumulator keeps the bitboards its inputs came from (NNUE_State), so an
+ *     update from any computed ancestor or Finny entry is the XOR of two states.
  *   - Dual accumulators per position:
  *       acc[WHITE]: bucket_w * 768 + color * 384 + piece * 64 + (sq ^ flip_w)
  *       acc[BLACK]: bucket_b * 768 + (color ^ 1) * 384 + piece * 64 + ((sq ^ 56) ^ flip_b)
@@ -50,11 +57,12 @@
  *   - Fully quantized integer forward pass (AVX2 / AVX-512 SIMD):
  *       eval = sum(screlu * weight) / QA + bias
  *       eval = eval * scale / (QA * QB)   [scale=400, QA=255, QB=64]
- *   - Memory footprint (NNUE_KING_BUCKETS=4): ~6.03 MB (3,163,144 int16 values =
- *     6,326,288 bytes + 48-byte GOOBNNUE v2 architecture trailer = 6,326,336 bytes;
- *     1,607,744 bytes when NNUE_KING_BUCKETS=1).
+ *   - Net file (4 king buckets, threat set 7): 9,078,848 bytes. In order: ft_w and ft_b
+ *     (int16), thr_w (int8), out_w and out_b (int16), 48-byte GOOBNNUE trailer. Version 5
+ *     sets flag bit 3 and stores the threat set and width / 64 in the first two reserved
+ *     bytes. Without threats (v2/v3) thr_w is absent: 6,326,336 bytes.
  *   - Architecture trailer validation: nnue_init() verifies the 48-byte trailer
- *     (mirror flag, king_buckets, hidden_size, output_buckets) against compiled
+ *     (mirror flag, king_buckets, hidden_size, output_buckets, threats) against compiled
  *     constants and refuses mismatched networks.
  *
  * Build notes (these matter for speed):
@@ -282,11 +290,25 @@ static inline int cpu_supports_avx2(void) {
                                 NNUE_OUTPUT_BUCKETS * NNUE_OUT_DIM + \
                                 NNUE_OUTPUT_BUCKETS)
 
+#if NNUE_THREATS
+#define NNUE_THR_SIZE          (NNUE_THR_CODES * NNUE_INPUT_SIZE)
+typedef int8_t NNUE_ThrT;
+#define NNUE_THR_BYTES         ((size_t)NNUE_THR_SIZE * NNUE_THR_WIDTH)
+#else
+#define NNUE_THR_BYTES         ((size_t)0)
+#endif
+
 typedef struct {
     ALIGN64 int16_t ft_w[NNUE_FT_SIZE * NNUE_HIDDEN_SIZE];
     ALIGN64 int16_t ft_b[NNUE_HIDDEN_SIZE];
+#if NNUE_THREATS
+    ALIGN64 NNUE_ThrT thr_w[NNUE_THR_SIZE * NNUE_THR_WIDTH];
+#endif
     ALIGN64 int16_t out_w[NNUE_OUTPUT_BUCKETS][NNUE_OUT_DIM];
     ALIGN64 int16_t out_b[NNUE_OUTPUT_BUCKETS];
+#if NNUE_THREATS
+    ALIGN64 int8_t out_w8[NNUE_OUTPUT_BUCKETS][NNUE_OUT_DIM];   /* out_w again, for the byte dot product */
+#endif
 } NNUE_Weights;
 
 static NNUE_Weights *g_weights = NULL;
@@ -2284,6 +2306,7 @@ static void nnue_refresh_both_fresh(const S_BOARD *pos, int16_t *acc_w, int16_t 
     nnue_acc_apply(acc_b, g_weights->ft_b, rows_b, n, NULL, 0);
 }
 
+#if !NNUE_THREATS
 static void nnue_refresh_perspective(S_BOARD *pos, int us, int16_t *acc,
                                      uint8_t *out_flip, uint8_t *out_bkt) {
     if (!pos->search) {
@@ -2346,6 +2369,7 @@ static void nnue_refresh_both(S_BOARD *pos, int16_t *acc_w, int16_t *acc_b,
     nnue_refresh_perspective(pos, WHITE, acc_w, flip_w, bkt_w);
     nnue_refresh_perspective(pos, BLACK, acc_b, flip_b, bkt_b);
 }
+#endif
 
 void nnue_refresh_accumulator(S_BOARD *pos) {
     if (!nnue_loaded || !pos->search) return;
@@ -2356,6 +2380,15 @@ void nnue_refresh_accumulator(S_BOARD *pos) {
     if (ply < 0 || ply >= MAXDEPTH) return;
     if (ply == 0) pos->search->accIdx[0] = 0;
     NNUE_Accumulator *acc = &pos->search->nnue_accumulators[pos->search->accIdx[ply]];
+#if NNUE_THREATS
+    /* recomputed on first use; nothing older than this ply may be reused */
+    for (int p = 0; p <= ply; p++) {
+        NNUE_Accumulator *x = &pos->search->nnue_accumulators[pos->search->accIdx[p]];
+        x->computed[WHITE] = x->computed[BLACK] = 0;
+    }
+    (void)acc;
+    return;
+#else
     nnue_refresh_both(pos,
                       acc->accumulation[WHITE],
                       acc->accumulation[BLACK],
@@ -2365,6 +2398,7 @@ void nnue_refresh_accumulator(S_BOARD *pos) {
                       &acc->bucket[BLACK]);
     acc->computed[WHITE] = 1;
     acc->computed[BLACK] = 1;
+#endif
 }
 
 /* ── Incremental Move Step ───────────────────────────────────────────────── */
@@ -2444,6 +2478,7 @@ static void nnue_update_accumulator_step_both(int flip_w, int bkt_w,
     nnue_update_accumulator_step(BLACK, flip_b, bkt_b, prev_b, curr_b, dp);
 }
 
+#if !NNUE_THREATS
 static inline void nnue_trace_mirror_refresh(S_BOARD *pos) {
 #ifdef TRACE
     if (COUNTBIT(pos->byTypeBB[ALL_PIECES]) > 12) {
@@ -2588,6 +2623,483 @@ static void nnue_update_accumulators_to_ply(S_BOARD *pos, int target_ply) {
         }
     }
 }
+#endif
+
+#if NNUE_THREATS
+#include "attacks.h"
+
+/* Squares attacked by each piece type of one side: out[0..5] = P N B R Q K */
+static inline void nnue_side_attacks(const S_BOARD *pos, int c, U64 occ, U64 out[6]) {
+    const U64 own = pos->byColorBB[c];
+    U64 b = own & pos->byTypeBB[PAWN];
+    out[0] = (c == WHITE)
+           ? (((b & ~0x0101010101010101ULL) << 7) | ((b & ~0x8080808080808080ULL) << 9))
+           : (((b & ~0x0101010101010101ULL) >> 9) | ((b & ~0x8080808080808080ULL) >> 7));
+    out[1] = out[2] = out[3] = out[4] = 0;
+    for (b = own & pos->byTypeBB[KNIGHT]; b; b &= b - 1) out[1] |= knight_attacks[LSBINDEX(b)];
+    for (b = own & pos->byTypeBB[BISHOP]; b; b &= b - 1) out[2] |= get_bishop_attacks(LSBINDEX(b), occ);
+    for (b = own & pos->byTypeBB[ROOK];   b; b &= b - 1) out[3] |= get_rook_attacks(LSBINDEX(b), occ);
+    for (b = own & pos->byTypeBB[QUEEN];  b; b &= b - 1) out[4] |= get_queen_attacks(LSBINDEX(b), occ);
+    b = own & pos->byTypeBB[KING];
+    out[5] = b ? king_attacks[LSBINDEX(b)] : 0;
+}
+
+#if defined(NNUE_USE_NEON)
+/* Attack maps of both sides at once (lane 0 white, lane 1 black) without loops over
+ * pieces: Kogge-Stone fills for sliders, shifts for the rest. */
+#define NNUE_SH(x, d)  ((d) > 0 ? vshlq_n_u64(x, (d) > 0 ? (d) : 1) : vshrq_n_u64(x, (d) < 0 ? -(d) : 1))
+#define NNUE_FILL_DIR(d, wrap, s1, o1, s2, o2) do {                                   \
+        const uint64x2_t nw = vdupq_n_u64(wrap);                                       \
+        const uint64x2_t e1 = vandq_u64(empty, nw);                                    \
+        const uint64x2_t e2 = vandq_u64(e1, NNUE_SH(e1, d));                           \
+        const uint64x2_t e4 = vandq_u64(e2, NNUE_SH(e2, 2 * (d)));                     \
+        uint64x2_t g = (s1), h = (s2);                                                 \
+        g = vorrq_u64(g, vandq_u64(e1, NNUE_SH(g, d)));                                \
+        h = vorrq_u64(h, vandq_u64(e1, NNUE_SH(h, d)));                                \
+        g = vorrq_u64(g, vandq_u64(e2, NNUE_SH(g, 2 * (d))));                          \
+        h = vorrq_u64(h, vandq_u64(e2, NNUE_SH(h, 2 * (d))));                          \
+        g = vorrq_u64(g, vandq_u64(e4, NNUE_SH(g, 4 * (d))));                          \
+        h = vorrq_u64(h, vandq_u64(e4, NNUE_SH(h, 4 * (d))));                          \
+        o1 = vorrq_u64(o1, vandq_u64(NNUE_SH(g, d), nw));                              \
+        o2 = vorrq_u64(o2, vandq_u64(NNUE_SH(h, d), nw));                              \
+    } while (0)
+
+/* a[0..5][side] = squares attacked by that side's P N B R Q K */
+static inline void nnue_all_attacks(const S_BOARD *pos, U64 at[6][2]) {
+    const U64 NA = ~0x0101010101010101ULL, NH = ~0x8080808080808080ULL;
+    const U64 NAB = ~0x0303030303030303ULL, NGH = ~0xC0C0C0C0C0C0C0C0ULL;
+    const U64 *t = pos->byTypeBB;
+    const uint64x2_t own = vld1q_u64((const uint64_t *)pos->byColorBB);
+    const uint64x2_t empty = vdupq_n_u64(~t[ALL_PIECES]);
+#define NNUE_OWN(pt) vandq_u64(own, vdupq_n_u64(t[pt]))
+    const uint64x2_t bi = NNUE_OWN(BISHOP), ro = NNUE_OWN(ROOK), qu = NNUE_OWN(QUEEN);
+    const uint64x2_t kn = NNUE_OWN(KNIGHT), ki = NNUE_OWN(KING);
+#undef NNUE_OWN
+    uint64x2_t mo = vdupq_n_u64(0), rk = mo, qo = mo;
+    NNUE_FILL_DIR( 9, NA, bi, mo, qu, qo);
+    NNUE_FILL_DIR( 7, NH, bi, mo, qu, qo);
+    NNUE_FILL_DIR(-9, NH, bi, mo, qu, qo);
+    NNUE_FILL_DIR(-7, NA, bi, mo, qu, qo);
+    NNUE_FILL_DIR( 8, ~0ULL, ro, rk, qu, qo);
+    NNUE_FILL_DIR(-8, ~0ULL, ro, rk, qu, qo);
+    NNUE_FILL_DIR( 1, NA, ro, rk, qu, qo);
+    NNUE_FILL_DIR(-1, NH, ro, rk, qu, qo);
+#define NNUE_AND(x, c) vandq_u64(x, vdupq_n_u64(c))
+    uint64x2_t a = NNUE_AND(vorrq_u64(vshlq_n_u64(kn, 17), vshrq_n_u64(kn, 15)), NA);
+    uint64x2_t b = NNUE_AND(vorrq_u64(vshlq_n_u64(kn, 15), vshrq_n_u64(kn, 17)), NH);
+    uint64x2_t c = NNUE_AND(vorrq_u64(vshlq_n_u64(kn, 10), vshrq_n_u64(kn, 6)), NAB);
+    uint64x2_t d = NNUE_AND(vorrq_u64(vshlq_n_u64(kn, 6), vshrq_n_u64(kn, 10)), NGH);
+    const uint64x2_t no = vorrq_u64(vorrq_u64(a, b), vorrq_u64(c, d));
+    uint64x2_t k = vorrq_u64(ki, vorrq_u64(NNUE_AND(vshlq_n_u64(ki, 1), NA), NNUE_AND(vshrq_n_u64(ki, 1), NH)));
+    k = vbicq_u64(vorrq_u64(k, vorrq_u64(vshlq_n_u64(k, 8), vshrq_n_u64(k, 8))), ki);
+#undef NNUE_AND
+    vst1q_u64((uint64_t *)at[1], no);
+    vst1q_u64((uint64_t *)at[2], mo);
+    vst1q_u64((uint64_t *)at[3], rk);
+    vst1q_u64((uint64_t *)at[4], qo);
+    vst1q_u64((uint64_t *)at[5], k);
+    const U64 wp = pos->byColorBB[WHITE] & t[PAWN], bp = pos->byColorBB[BLACK] & t[PAWN];
+    at[0][WHITE] = ((wp & NA) << 7) | ((wp & NH) << 9);
+    at[0][BLACK] = ((bp & NA) >> 9) | ((bp & NH) >> 7);
+#ifdef PROBE_CHECK
+    for (int s = WHITE; s <= BLACK; s++) {
+        U64 x[6];
+        nnue_side_attacks(pos, s, t[ALL_PIECES], x);
+        for (int i = 0; i < 6; i++) if (x[i] != at[i][s]) { fprintf(stderr, "ATTACK MISMATCH\n"); abort(); }
+    }
+#endif
+}
+#else
+static inline void nnue_all_attacks(const S_BOARD *pos, U64 at[6][2]) {
+    for (int c = WHITE; c <= BLACK; c++) {
+        U64 x[6];
+        nnue_side_attacks(pos, c, pos->byTypeBB[ALL_PIECES], x);
+        for (int i = 0; i < 6; i++) at[i][c] = x[i];
+    }
+}
+#endif
+
+static inline void nnue_get_state(const S_BOARD *pos, NNUE_State *s) {
+    const U64 *t = pos->byTypeBB;
+    U64 at[6][2];
+    nnue_all_attacks(pos, at);
+    memcpy(s->pieces, pos->pieces, sizeof(s->pieces));
+    s->p0  = t[PAWN]   | t[BISHOP] | t[QUEEN];
+    s->p1  = t[KNIGHT] | t[BISHOP] | t[KING];
+    s->p2  = t[ROOK]   | t[QUEEN]  | t[KING];
+    s->col = pos->byColorBB[BLACK];
+    const U64 w = pos->byColorBB[WHITE] & ~t[KING], b = pos->byColorBB[BLACK] & ~t[KING];
+    for (int i = 0; i < 6; i++) {
+        s->rel[i] = (w & at[i][BLACK]) | (b & at[i][WHITE]);
+        if (6 + i < NNUE_THR_CODES) s->rel[6 + i] = (w & at[i][WHITE]) | (b & at[i][BLACK]);
+    }
+}
+
+static inline const NNUE_ThrT *nnue_thr_row(int us, int piece, int code, int sq, int flip) {
+    int q = ((us == WHITE) ? sq : (sq ^ 56)) ^ flip;
+    return g_weights->thr_w + (size_t)(code * NNUE_INPUT_SIZE + s_piece_offset[us][piece] + q) * NNUE_THR_WIDTH;
+}
+
+#define NNUE_MAX_THR (30 * NNUE_THR_CODES + 8)
+typedef struct {
+    const int16_t *add[72], *sub[72];
+    const NNUE_ThrT *tadd[NNUE_MAX_THR], *tsub[NNUE_MAX_THR];
+} NNUE_Rows;
+
+/* dst = src + piece rows + threat rows, one pass over register-sized tiles */
+static inline void nnue_apply_mixed(int16_t *dst, const int16_t *src,
+                                    const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                    const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts) {
+#if defined(NNUE_USE_NEON)
+    for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 128) {
+        int16x8_t r[16];
+        NNUE_UNROLL for (int k = 0; k < 16; k++) r[k] = vld1q_s16(src + base + 8 * k);
+        for (int a = 0; a < na; a++) { const int16_t *w = add[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 16; k++) r[k] = vaddq_s16(r[k], vld1q_s16(w + 8 * k)); }
+        for (int a = 0; a < ns; a++) { const int16_t *w = sub[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 16; k++) r[k] = vsubq_s16(r[k], vld1q_s16(w + 8 * k)); }
+        if (base < NNUE_THR_WIDTH) for (int a = 0; a < nta; a++) { const int8_t *w = tadd[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { int8x16_t v = vld1q_s8(w + 16 * k);
+                r[2*k] = vaddw_s8(r[2*k], vget_low_s8(v)); r[2*k+1] = vaddw_high_s8(r[2*k+1], v); } }
+        if (base < NNUE_THR_WIDTH) for (int a = 0; a < nts; a++) { const int8_t *w = tsub[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { int8x16_t v = vld1q_s8(w + 16 * k);
+                r[2*k] = vsubw_s8(r[2*k], vget_low_s8(v)); r[2*k+1] = vsubw_high_s8(r[2*k+1], v); } }
+        NNUE_UNROLL for (int k = 0; k < 16; k++) vst1q_s16(dst + base + 8 * k, r[k]);
+    }
+#else
+    if (dst != src) memcpy(dst, src, NNUE_HIDDEN_SIZE * sizeof(int16_t));
+    for (int a = 0; a < na; a++)  for (int i = 0; i < NNUE_HIDDEN_SIZE; i++) dst[i] = (int16_t)(dst[i] + add[a][i]);
+    for (int a = 0; a < ns; a++)  for (int i = 0; i < NNUE_HIDDEN_SIZE; i++) dst[i] = (int16_t)(dst[i] - sub[a][i]);
+    for (int a = 0; a < nta; a++) for (int i = 0; i < NNUE_THR_WIDTH; i++) dst[i] = (int16_t)(dst[i] + tadd[a][i]);
+    for (int a = 0; a < nts; a++) for (int i = 0; i < NNUE_THR_WIDTH; i++) dst[i] = (int16_t)(dst[i] - tsub[a][i]);
+#endif
+}
+
+#if defined(NNUE_USE_NEON) && !NNUE_PAIRWISE
+#if defined(__ARM_FEATURE_MATMUL_INT8) && NNUE_QA == 255
+#define NNUE_BYTE_DOT 1     /* sum u*u*w as 256 * sum hi(u*u)*w + sum lo(u*u)*w */
+typedef int8_t NNUE_OutT;
+#define NNUE_OUT_ROW(b) g_weights->out_w8[b]
+#else
+#define NNUE_BYTE_DOT 0
+typedef int16_t NNUE_OutT;
+#define NNUE_OUT_ROW(b) g_weights->out_w[b]
+#endif
+/* nnue_apply_mixed() plus this perspective's half of the fast forward pass */
+static inline __attribute__((always_inline)) int32_t nnue_apply_mixed_fwd_n(int16_t *dst, int16_t *cache, const int16_t *src,
+                                           const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                           const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts,
+                                           const NNUE_OutT *NNUE_RESTRICT w) {
+#if !NNUE_BYTE_DOT
+    const int16x8_t zero = vdupq_n_s16(0), qa = vdupq_n_s16(NNUE_QA);
+#endif
+    int32x4_t s[8];
+    for (int k = 0; k < 8; k++) s[k] = vdupq_n_s32(0);
+    for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 128) {
+        int16x8_t r[16];
+        NNUE_UNROLL for (int k = 0; k < 16; k++) r[k] = vld1q_s16(src + base + 8 * k);
+        for (int a = 0; a < na; a++) { const int16_t *x = add[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 16; k++) r[k] = vaddq_s16(r[k], vld1q_s16(x + 8 * k)); }
+        for (int a = 0; a < ns; a++) { const int16_t *x = sub[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 16; k++) r[k] = vsubq_s16(r[k], vld1q_s16(x + 8 * k)); }
+        if (base < NNUE_THR_WIDTH) for (int a = 0; a < nta; a++) { const int8_t *x = tadd[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { int8x16_t v = vld1q_s8(x + 16 * k);
+                r[2*k] = vaddw_s8(r[2*k], vget_low_s8(v)); r[2*k+1] = vaddw_high_s8(r[2*k+1], v); } }
+        if (base < NNUE_THR_WIDTH) for (int a = 0; a < nts; a++) { const int8_t *x = tsub[a] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { int8x16_t v = vld1q_s8(x + 16 * k);
+                r[2*k] = vsubw_s8(r[2*k], vget_low_s8(v)); r[2*k+1] = vsubw_high_s8(r[2*k+1], v); } }
+#if NNUE_BYTE_DOT
+        NNUE_UNROLL for (int k = 0; k < 8; k++) {
+            const int16x8_t r0 = r[2 * k], r1 = r[2 * k + 1];
+            vst1q_s16_x2(dst + base + 16 * k, ((int16x8x2_t){{ r0, r1 }}));
+            if (cache) vst1q_s16_x2(cache + base + 16 * k, ((int16x8x2_t){{ r0, r1 }}));
+            const uint8x16_t u = vqmovun_high_s16(vqmovun_s16(r0), r1);     /* clamps to 0..255 = QA */
+            const uint8x16_t q0 = vreinterpretq_u8_u16(vmull_u8(vget_low_u8(u), vget_low_u8(u)));
+            const uint8x16_t q1 = vreinterpretq_u8_u16(vmull_high_u8(u, u));
+            const int8x16_t ow = vld1q_s8(w + base + 16 * k);
+            s[k & 3]       = vusdotq_s32(s[k & 3],       vuzp1q_u8(q0, q1), ow);
+            s[4 + (k & 3)] = vusdotq_s32(s[4 + (k & 3)], vuzp2q_u8(q0, q1), ow);
+        }
+#else
+        NNUE_UNROLL for (int k = 0; k < 16; k++) {
+            vst1q_s16(dst + base + 8 * k, r[k]);
+            if (cache) vst1q_s16(cache + base + 8 * k, r[k]);
+            int16x8_t u = vminq_s16(vmaxq_s16(r[k], zero), qa);
+            int16x8_t uw = vmulq_s16(u, vld1q_s16(w + base + 8 * k));
+            s[(2 * k) & 7]     = vmlal_s16(s[(2 * k) & 7], vget_low_s16(uw), vget_low_s16(u));
+            s[(2 * k + 1) & 7] = vmlal_high_s16(s[(2 * k + 1) & 7], uw, u);
+        }
+#endif
+    }
+#if NNUE_BYTE_DOT
+    NNUE_UNROLL for (int k = 0; k < 4; k++) { s[k] = vaddq_s32(s[k], vshlq_n_s32(s[4 + k], 8)); s[4 + k] = vdupq_n_s32(0); }
+#endif
+    int32x4_t a = vaddq_s32(vaddq_s32(s[0], s[1]), vaddq_s32(s[2], s[3]));
+    int32x4_t b = vaddq_s32(vaddq_s32(s[4], s[5]), vaddq_s32(s[6], s[7]));
+    return vaddvq_s32(vaddq_s32(a, b));
+}
+static NNUE_NOINLINE int32_t nnue_apply_mixed_fwd(int16_t *NNUE_RESTRICT dst, const int16_t *NNUE_RESTRICT src,
+                                                  const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                                  const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts,
+                                                  const NNUE_OutT *NNUE_RESTRICT w) {
+    /* constant counts let the compiler unroll quiet moves and captures */
+    if (na == 1 && ns == 1) return nnue_apply_mixed_fwd_n(dst, NULL, src, add, 1, sub, 1, tadd, nta, tsub, nts, w);
+    if (na == 1 && ns == 2) return nnue_apply_mixed_fwd_n(dst, NULL, src, add, 1, sub, 2, tadd, nta, tsub, nts, w);
+    return nnue_apply_mixed_fwd_n(dst, NULL, src, add, na, sub, ns, tadd, nta, tsub, nts, w);
+}
+/* Finny refresh: updates the cache entry in place, copies it to dst and returns the partial sum */
+static NNUE_NOINLINE int32_t nnue_apply_mixed_fwd_cache(int16_t *dst, int16_t *cache,
+                                                        const int16_t *const *add, int na, const int16_t *const *sub, int ns,
+                                                        const NNUE_ThrT *const *tadd, int nta, const NNUE_ThrT *const *tsub, int nts,
+                                                        const NNUE_OutT *w) {
+    return nnue_apply_mixed_fwd_n(dst, cache, cache, add, na, sub, ns, tadd, nta, tsub, nts, w);
+}
+
+
+/* Both perspectives of one move in one pass. They always have the same row counts,
+ * so sharing the loops halves the hard-to-predict loop exits. */
+static inline __attribute__((always_inline)) int32_t nnue_apply_both_fwd_n(
+        int16_t *NNUE_RESTRICT da, const int16_t *NNUE_RESTRICT sa, const NNUE_Rows *NNUE_RESTRICT ra, const NNUE_OutT *NNUE_RESTRICT wa,
+        int16_t *NNUE_RESTRICT db, const int16_t *NNUE_RESTRICT sb, const NNUE_Rows *NNUE_RESTRICT rb, const NNUE_OutT *NNUE_RESTRICT wb,
+        int na, int ns, int nta, int nts) {
+#if !NNUE_BYTE_DOT
+    const int16x8_t zero = vdupq_n_s16(0), qa = vdupq_n_s16(NNUE_QA);
+#endif
+    int32x4_t s[8];
+    for (int k = 0; k < 8; k++) s[k] = vdupq_n_s32(0);
+    for (int base = 0; base < NNUE_HIDDEN_SIZE; base += 64) {
+        int16x8_t a[8], b[8];
+        NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = vld1q_s16(sa + base + 8 * k); b[k] = vld1q_s16(sb + base + 8 * k); }
+        NNUE_UNROLL for (int i = 0; i < na; i++) { const int16_t *x = ra->add[i] + base, *y = rb->add[i] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = vaddq_s16(a[k], vld1q_s16(x + 8 * k)); b[k] = vaddq_s16(b[k], vld1q_s16(y + 8 * k)); } }
+        NNUE_UNROLL for (int i = 0; i < ns; i++) { const int16_t *x = ra->sub[i] + base, *y = rb->sub[i] + base;
+            NNUE_UNROLL for (int k = 0; k < 8; k++) { a[k] = vsubq_s16(a[k], vld1q_s16(x + 8 * k)); b[k] = vsubq_s16(b[k], vld1q_s16(y + 8 * k)); } }
+        if (base < NNUE_THR_WIDTH) {
+            for (int i = 0; i < nta; i++) { const int8_t *x = ra->tadd[i] + base, *y = rb->tadd[i] + base;
+                NNUE_UNROLL for (int k = 0; k < 4; k++) { const int8x16_t u = vld1q_s8(x + 16 * k), v = vld1q_s8(y + 16 * k);
+                    a[2*k] = vaddw_s8(a[2*k], vget_low_s8(u)); a[2*k+1] = vaddw_high_s8(a[2*k+1], u);
+                    b[2*k] = vaddw_s8(b[2*k], vget_low_s8(v)); b[2*k+1] = vaddw_high_s8(b[2*k+1], v); } }
+            for (int i = 0; i < nts; i++) { const int8_t *x = ra->tsub[i] + base, *y = rb->tsub[i] + base;
+                NNUE_UNROLL for (int k = 0; k < 4; k++) { const int8x16_t u = vld1q_s8(x + 16 * k), v = vld1q_s8(y + 16 * k);
+                    a[2*k] = vsubw_s8(a[2*k], vget_low_s8(u)); a[2*k+1] = vsubw_high_s8(a[2*k+1], u);
+                    b[2*k] = vsubw_s8(b[2*k], vget_low_s8(v)); b[2*k+1] = vsubw_high_s8(b[2*k+1], v); } }
+        }
+        NNUE_UNROLL for (int k = 0; k < 8; k++) { vst1q_s16(da + base + 8 * k, a[k]); vst1q_s16(db + base + 8 * k, b[k]); }
+#if NNUE_BYTE_DOT
+        NNUE_UNROLL for (int k = 0; k < 4; k++) {
+            const uint8x16_t u = vqmovun_high_s16(vqmovun_s16(a[2*k]), a[2*k+1]), v = vqmovun_high_s16(vqmovun_s16(b[2*k]), b[2*k+1]);
+            const uint8x16_t u0 = vreinterpretq_u8_u16(vmull_u8(vget_low_u8(u), vget_low_u8(u))), u1 = vreinterpretq_u8_u16(vmull_high_u8(u, u));
+            const uint8x16_t v0 = vreinterpretq_u8_u16(vmull_u8(vget_low_u8(v), vget_low_u8(v))), v1 = vreinterpretq_u8_u16(vmull_high_u8(v, v));
+            const int8x16_t p = vld1q_s8(wa + base + 16 * k), q = vld1q_s8(wb + base + 16 * k);
+            s[k] = vusdotq_s32(vusdotq_s32(s[k], vuzp1q_u8(u0, u1), p), vuzp1q_u8(v0, v1), q);
+            s[4 + k] = vusdotq_s32(vusdotq_s32(s[4 + k], vuzp2q_u8(u0, u1), p), vuzp2q_u8(v0, v1), q);
+        }
+#else
+        NNUE_UNROLL for (int k = 0; k < 8; k++) {
+            const int16x8_t u = vminq_s16(vmaxq_s16(a[k], zero), qa), v = vminq_s16(vmaxq_s16(b[k], zero), qa);
+            const int16x8_t p = vmulq_s16(u, vld1q_s16(wa + base + 8 * k)), q = vmulq_s16(v, vld1q_s16(wb + base + 8 * k));
+            s[k] = vmlal_high_s16(vmlal_s16(s[k], vget_low_s16(p), vget_low_s16(u)), p, u);
+            s[k] = vmlal_high_s16(vmlal_s16(s[k], vget_low_s16(q), vget_low_s16(v)), q, v);
+        }
+#endif
+    }
+#if NNUE_BYTE_DOT
+    NNUE_UNROLL for (int k = 0; k < 4; k++) { s[k] = vaddq_s32(s[k], vshlq_n_s32(s[4 + k], 8)); s[4 + k] = vdupq_n_s32(0); }
+#endif
+    return vaddvq_s32(vaddq_s32(vaddq_s32(vaddq_s32(s[0], s[1]), vaddq_s32(s[2], s[3])), vaddq_s32(vaddq_s32(s[4], s[5]), vaddq_s32(s[6], s[7]))));
+}
+static NNUE_NOINLINE int32_t nnue_apply_both_fwd(int16_t *da, const int16_t *sa, const NNUE_Rows *ra, const NNUE_OutT *wa,
+                                                 int16_t *db, const int16_t *sb, const NNUE_Rows *rb, const NNUE_OutT *wb,
+                                                 int na, int ns, int nta, int nts) {
+    if (na == 1 && ns == 1) return nnue_apply_both_fwd_n(da, sa, ra, wa, db, sb, rb, wb, 1, 1, nta, nts);
+    if (na == 1 && ns == 2) return nnue_apply_both_fwd_n(da, sa, ra, wa, db, sb, rb, wb, 1, 2, nta, nts);
+    return nnue_apply_both_fwd_n(da, sa, ra, wa, db, sb, rb, wb, na, ns, nta, nts);
+}
+#define NNUE_FUSED 1
+#else
+#define NNUE_FUSED 0
+#endif
+
+/* Feature changes between two positions, independent of the perspective.
+ * Entries are square | piece << 6 | code * 768 << 10. */
+typedef struct {
+    int na, ns, nta, nts;
+    uint32_t add[72], sub[72];
+    uint32_t tadd[NNUE_MAX_THR], tsub[NNUE_MAX_THR];
+} NNUE_Delta;
+
+/* Append the squares of `b`. Most masks hold at most two, so those are written
+ * without branching on how many there are. */
+static inline int nnue_push(uint32_t *NNUE_RESTRICT out, int n, U64 b, const int8_t *pieces, uint32_t code) {
+    do {
+        NNUE_UNROLL for (int k = 0; k < 2; k++) {
+            const int sq = __builtin_ctzll(b | (1ULL << 63));
+            out[n] = (uint32_t)sq | (uint32_t)(uint8_t)pieces[sq] << 6 | code;
+            n += b != 0;
+            b &= b - 1;
+        }
+    } while (__builtin_expect(b != 0, 0));
+    return n;
+}
+
+static inline void nnue_delta(const NNUE_State *o, const NNUE_State *n, NNUE_Delta *d) {
+    int nta = 0, nts = 0;
+    const U64 pd = (o->p0 ^ n->p0) | (o->p1 ^ n->p1) | (o->p2 ^ n->p2) | (o->col ^ n->col);
+    d->na = nnue_push(d->add, 0, pd & (n->p0 | n->p1 | n->p2), n->pieces, 0);
+    d->ns = nnue_push(d->sub, 0, pd & (o->p0 | o->p1 | o->p2), o->pieces, 0);
+    for (uint32_t c = 0; c < NNUE_THR_CODES; c++) {
+        const U64 td = pd | (o->rel[c] ^ n->rel[c]);
+        nta = nnue_push(d->tadd, nta, td & n->rel[c], n->pieces, c * NNUE_INPUT_SIZE << 10);
+        nts = nnue_push(d->tsub, nts, td & o->rel[c], o->pieces, c * NNUE_INPUT_SIZE << 10);
+    }
+    d->nta = nta; d->nts = nts;
+}
+
+
+/* Row pointers for one perspective. Written without calls or tables so that the
+ * compiler handles several entries per step. */
+static inline void nnue_rows(const uint32_t *NNUE_RESTRICT e, int n, uint32_t sqx, uint32_t us,
+                             uintptr_t base, uint32_t row_bytes, uintptr_t *NNUE_RESTRICT out) {
+#if defined(NNUE_USE_NEON)
+    const uint32x4_t vx = vdupq_n_u32(sqx), vu = vdupq_n_u32(us), m9 = vdupq_n_u32(0x1FF), one = vdupq_n_u32(1);
+    const uint64x2_t vb = vdupq_n_u64(base);
+    const uint32x2_t vr = vdup_n_u32(row_bytes);
+    int k = 0;
+    do {    /* both arrays have room for the overrun */
+        const uint32x4_t v = vld1q_u32(e + k);
+        uint32x4_t i = veorq_u32(vandq_u32(v, m9), vx);
+        i = vsraq_n_u32(i, v, 10);
+        i = vmlaq_n_u32(i, veorq_u32(vandq_u32(vshrq_n_u32(v, 9), one), vu), 384);
+        vst1q_u64((uint64_t *)out + k,     vmlal_u32(vb, vget_low_u32(i), vr));
+        vst1q_u64((uint64_t *)out + k + 2, vmlal_u32(vb, vget_high_u32(i), vr));
+        k += 4;
+    } while (k < n);
+#else
+    for (int k = 0; k < n; k++) {
+        const uint32_t i = ((e[k] & 0x1FF) ^ sqx) + (e[k] >> 10) + 384 * ((e[k] >> 9 & 1) ^ us);
+        out[k] = base + (uintptr_t)i * row_bytes;
+    }
+#endif
+}
+
+static inline void nnue_delta_rows(int us, int flip, int bkt, const NNUE_Delta *d, NNUE_Rows *r) {
+    /* piece codes hold the type as 1..6, so both tables are addressed one type (64 rows) early */
+    const uint32_t sqx = (uint32_t)((us == WHITE ? 0 : 56) ^ flip), pr = NNUE_HIDDEN_SIZE * sizeof(int16_t);
+    const uintptr_t pb = (uintptr_t)(g_weights->ft_w + (size_t)bkt * NNUE_INPUT_SIZE * NNUE_HIDDEN_SIZE) - (uintptr_t)64 * pr;
+    const uintptr_t tb = (uintptr_t)g_weights->thr_w - (uintptr_t)64 * NNUE_THR_WIDTH;
+    const uint32_t u = us != WHITE;
+    nnue_rows(d->add,  d->na,  sqx, u, pb, pr, (uintptr_t *)r->add);
+    nnue_rows(d->sub,  d->ns,  sqx, u, pb, pr, (uintptr_t *)r->sub);
+    nnue_rows(d->tadd, d->nta, sqx, u, tb, NNUE_THR_WIDTH, (uintptr_t *)r->tadd);
+    nnue_rows(d->tsub, d->nts, sqx, u, tb, NNUE_THR_WIDTH, (uintptr_t *)r->tsub);
+}
+
+/* Move an accumulator from the position described by `o` to the one described by `n`. */
+static void nnue_move_acc(int us, int flip, int bkt, const NNUE_State *o, const NNUE_State *n,
+                          const int16_t *src, int16_t *dst) {
+    NNUE_Delta d;
+    NNUE_Rows r;
+    nnue_delta(o, n, &d);
+    nnue_delta_rows(us, flip, bkt, &d, &r);
+    nnue_apply_mixed(dst, src, r.add, d.na, r.sub, d.ns, r.tadd, d.nta, r.tsub, d.nts);
+}
+
+static inline NNUE_CacheEntry *nnue_cache_entry(S_BOARD *pos, int us, int flip, int bkt) {
+    NNUE_CacheEntry *e = &pos->search->nnue_cache[us][flip != 0][bkt];
+    if (e->gen != g_nnue_cache_gen) {
+        memcpy(e->acc, g_weights->ft_b, sizeof(e->acc));
+        memset(&e->state, 0, sizeof(e->state));
+        e->gen = g_nnue_cache_gen;
+    }
+    return e;
+}
+
+static void nnue_refresh_from_cache(S_BOARD *pos, int us, const NNUE_State *n, int16_t *dst, int flip, int bkt) {
+    NNUE_CacheEntry *e = nnue_cache_entry(pos, us, flip, bkt);
+    nnue_move_acc(us, flip, bkt, &e->state, n, e->acc, e->acc);
+    e->state = *n;
+    memcpy(dst, e->acc, sizeof(e->acc));
+}
+
+/* Bring both perspectives of the current ply up to date. Each one starts from
+ * the nearest computed ancestor with the same king bucket and mirror, else from the
+ * Finny cache; plies in between stay uncomputed. */
+static inline const NNUE_Accumulator *nnue_threat_ancestor(const S_BOARD *pos, int ply, int c, int flip, int bkt) {
+    const NNUE_Accumulator *accs = pos->search->nnue_accumulators;
+    const uint8_t *accIdx = pos->search->accIdx;
+    for (int p = ply - 1; p >= 0 && ply - p <= 8; p--) {
+        const NNUE_Accumulator *x = &accs[accIdx[p]];
+        if (accIdx[p] == accIdx[ply] || !x->computed[c]) continue;
+        return (x->flip[c] == flip && x->bucket[c] == bkt) ? x : NULL;
+    }
+    return NULL;
+}
+
+static int nnue_update_threat_acc(S_BOARD *pos, int ply, int stm, int bucket) {
+    NNUE_Accumulator *cur = &pos->search->nnue_accumulators[pos->search->accIdx[ply]];
+    const NNUE_Accumulator *a[2] = { NULL, NULL };
+    int todo[2];
+    nnue_get_state(pos, &cur->state);
+    for (int c = WHITE; c <= BLACK; c++) {
+        todo[c] = !cur->computed[c];
+        if (!todo[c]) continue;
+        nnue_king_state(pos, c, &cur->flip[c], &cur->bucket[c]);
+        a[c] = nnue_threat_ancestor(pos, ply, c, cur->flip[c], cur->bucket[c]);
+    }
+    cur->computed[WHITE] = cur->computed[BLACK] = 1;
+
+    /* Common case: both perspectives continue from the same ancestor */
+    if (a[WHITE] && a[WHITE] == a[BLACK]) {
+        NNUE_Delta d;
+        NNUE_Rows u, t;
+        const int oth = stm ^ 1;
+        const NNUE_Accumulator *x = a[WHITE];
+        nnue_delta(&x->state, &cur->state, &d);
+        nnue_delta_rows(stm, cur->flip[stm], cur->bucket[stm], &d, &u);
+        nnue_delta_rows(oth, cur->flip[oth], cur->bucket[oth], &d, &t);
+        if (!g_out_needs_exact) {
+            if (!(d.nta | d.nts) && d.na == 1 && d.ns == 1)
+                return nnue_acc_1add_1sub_forward(cur->accumulation[stm], x->accumulation[stm], u.add[0], u.sub[0],
+                                                  cur->accumulation[oth], x->accumulation[oth], t.add[0], t.sub[0], bucket);
+#if NNUE_FUSED
+            const NNUE_OutT *w = NNUE_OUT_ROW(bucket);
+            int32_t s = nnue_apply_both_fwd(cur->accumulation[stm], x->accumulation[stm], &u, w,
+                                            cur->accumulation[oth], x->accumulation[oth], &t, w + NNUE_HIDDEN_SIZE, d.na, d.ns, d.nta, d.nts);
+            return nnue_finish(s, bucket);
+#endif
+        }
+        nnue_apply_mixed(cur->accumulation[stm], x->accumulation[stm], u.add, d.na, u.sub, d.ns, u.tadd, d.nta, u.tsub, d.nts);
+        nnue_apply_mixed(cur->accumulation[oth], x->accumulation[oth], t.add, d.na, t.sub, d.ns, t.tadd, d.nta, t.tsub, d.nts);
+        return nnue_forward(cur->accumulation[stm], cur->accumulation[oth], bucket);
+    }
+
+#if NNUE_FUSED
+    /* One side changed king bucket or mirror (or has another ancestor): still one pass per side */
+    if (!g_out_needs_exact && todo[WHITE] && todo[BLACK]) {
+        int32_t s = 0;
+        for (int c = WHITE; c <= BLACK; c++) {
+            const NNUE_OutT *w = NNUE_OUT_ROW(bucket) + (c == stm ? 0 : NNUE_HIDDEN_SIZE);
+            NNUE_CacheEntry *e = a[c] ? NULL : nnue_cache_entry(pos, c, cur->flip[c], cur->bucket[c]);
+            NNUE_Delta d;
+            NNUE_Rows r;
+            nnue_delta(e ? &e->state : &a[c]->state, &cur->state, &d);
+            nnue_delta_rows(c, cur->flip[c], cur->bucket[c], &d, &r);
+            if (e) {
+                s += nnue_apply_mixed_fwd_cache(cur->accumulation[c], e->acc, r.add, d.na, r.sub, d.ns, r.tadd, d.nta, r.tsub, d.nts, w);
+                e->state = cur->state;
+            } else s += nnue_apply_mixed_fwd(cur->accumulation[c], a[c]->accumulation[c], r.add, d.na, r.sub, d.ns, r.tadd, d.nta, r.tsub, d.nts, w);
+        }
+        return nnue_finish(s, bucket);
+    }
+#endif
+    for (int c = WHITE; c <= BLACK; c++) {
+        if (!todo[c]) continue;
+        if (a[c]) nnue_move_acc(c, cur->flip[c], cur->bucket[c], &a[c]->state, &cur->state, a[c]->accumulation[c], cur->accumulation[c]);
+        else      nnue_refresh_from_cache(pos, c, &cur->state, cur->accumulation[c], cur->flip[c], cur->bucket[c]);
+    }
+    return nnue_forward(cur->accumulation[stm], cur->accumulation[stm ^ 1], bucket);
+}
+#endif /* NNUE_THREATS */
 
 /* ── Evaluation ──────────────────────────────────────────────────────────── */
 static inline int nnue_output_bucket(const S_BOARD *pos) {
@@ -2604,6 +3116,27 @@ static NNUE_NOINLINE int nnue_eval_fresh(const S_BOARD *pos, int stm, int other,
     return nnue_forward(acc[stm], acc[other], bucket);
 }
 
+#if NNUE_THREATS
+int nnue_eval(S_BOARD *pos) {
+    if (!nnue_loaded || !g_weights) return 0;
+    const int stm = pos->side, bucket = nnue_output_bucket(pos), ply = pos->ply;
+    if (!pos->search || ply < 0 || ply >= MAXDEPTH) {
+        static const NNUE_State empty;
+        ALIGN64 int16_t acc[2][NNUE_HIDDEN_SIZE];
+        NNUE_State s;
+        nnue_get_state(pos, &s);
+        for (int c = WHITE; c <= BLACK; c++) {
+            uint8_t flip, bkt;
+            nnue_king_state(pos, c, &flip, &bkt);
+            nnue_move_acc(c, flip, bkt, &empty, &s, g_weights->ft_b, acc[c]);
+        }
+        return nnue_forward(acc[stm], acc[stm ^ 1], bucket);
+    }
+    NNUE_Accumulator *cur = &pos->search->nnue_accumulators[pos->search->accIdx[ply]];
+    if (!cur->computed[WHITE] || !cur->computed[BLACK]) return nnue_update_threat_acc(pos, ply, stm, bucket);
+    return nnue_forward(cur->accumulation[stm], cur->accumulation[stm ^ 1], bucket);
+}
+#else
 int nnue_eval(S_BOARD *pos) {
     if (!nnue_loaded || !g_weights) return 0;
 
@@ -2681,6 +3214,7 @@ int nnue_eval(S_BOARD *pos) {
 
     return nnue_forward(curAcc->accumulation[stm], curAcc->accumulation[other], bucket);
 }
+#endif /* NNUE_THREATS */
 
 /* ── Weight Loading & Initialization ─────────────────────────────────────── */
 static void *nnue_aligned_alloc(size_t align, size_t size) {
@@ -2698,6 +3232,8 @@ typedef struct {
     uint32_t king_buckets;
     uint32_t hidden_size;
     uint32_t output_buckets;
+    uint32_t threats;
+    uint32_t thr_width;
     int      tagged;
 } NNUE_TrailerInfo;
 
@@ -2709,6 +3245,8 @@ static void nnue_parse_trailer(const unsigned char *buf, size_t len, NNUE_Traile
     info->king_buckets   = 1;
     info->hidden_size    = 1024;
     info->output_buckets = 8;
+    info->threats        = 0;
+    info->thr_width      = 0;
     if (len >= NNUE_BULLET_PADDING && memcmp(buf, "GOOBNNUE", 8) == 0) {
         uint32_t fields[5];
         memcpy(fields, buf + 8, sizeof(fields));
@@ -2719,12 +3257,19 @@ static void nnue_parse_trailer(const unsigned char *buf, size_t len, NNUE_Traile
         info->king_buckets   = fields[2];
         info->hidden_size    = fields[3];
         info->output_buckets = fields[4];
+        info->threats        = (fields[1] & 8u) ? buf[28] : 0u;
+        info->thr_width      = buf[29] ? buf[29] * 64u : info->hidden_size;
     }
 }
 
 static int nnue_validate_trailer(const unsigned char *buf, size_t len, const char *opened) {
     NNUE_TrailerInfo info;
     nnue_parse_trailer(buf, len, &info);
+    if (info.threats != (uint32_t)NNUE_THREATS || (NNUE_THREATS && info.thr_width != (uint32_t)NNUE_THR_WIDTH)) {
+        printf("info string NNUE error: '%s' has threat input set %u (%u neurons), this build expects %d (%d)\n", opened, info.threats, info.thr_width, NNUE_THREATS, NNUE_THR_WIDTH);
+        fflush(stdout);
+        return 0;
+    }
     if (info.mirror != (uint32_t)NNUE_MIRROR ||
         info.pairwise != (uint32_t)NNUE_PAIRWISE ||
         info.king_buckets != (uint32_t)NNUE_KING_BUCKETS ||
@@ -2751,6 +3296,20 @@ int nnue_init(const char *path) {
         FILE *f = fopen(path, "rb");
         if (f) {
             opened = path;
+#if NNUE_THREATS
+            /* A net without threat rows is shorter: check the trailer first so that the
+             * message names the real problem instead of a missing block. */
+            {
+                unsigned char t[NNUE_BULLET_PADDING];
+                memset(t, 0, sizeof(t));
+                size_t got = (fseek(f, -(long)sizeof(t), SEEK_END) == 0) ? fread(t, 1, sizeof(t), f) : 0;
+                rewind(f);
+                if (!nnue_validate_trailer(t, got, opened)) {
+                    fclose(f);
+                    return 0;
+                }
+            }
+#endif
             w = (NNUE_Weights *)nnue_aligned_alloc(64, sizeof(NNUE_Weights));
             if (!w) {
                 fclose(f);
@@ -2760,6 +3319,9 @@ int nnue_init(const char *path) {
             size_t read = 0;
             read += fread(w->ft_w, sizeof(int16_t), NNUE_FT_SIZE * NNUE_HIDDEN_SIZE, f);
             read += fread(w->ft_b, sizeof(int16_t), NNUE_HIDDEN_SIZE, f);
+#if NNUE_THREATS
+            if (fread(w->thr_w, 1, NNUE_THR_BYTES, f) != NNUE_THR_BYTES) read = 0;
+#endif
             read += fread(w->out_w, sizeof(int16_t), NNUE_OUTPUT_BUCKETS * NNUE_OUT_DIM, f);
             read += fread(w->out_b, sizeof(int16_t), NNUE_OUTPUT_BUCKETS, f);
 
@@ -2799,7 +3361,7 @@ int nnue_init(const char *path) {
         }
     } else {
         /* No path specified, or "<empty>" / "default": use embedded weights */
-        size_t payload_bytes = (size_t)NNUE_TOTAL_SHORTS * sizeof(int16_t);
+        size_t payload_bytes = (size_t)NNUE_TOTAL_SHORTS * sizeof(int16_t) + NNUE_THR_BYTES;
         if (gEmbeddedNetSize < payload_bytes) {
             printf("info string NNUE error: embedded network is missing or too small (%u bytes)\n",
                    gEmbeddedNetSize);
@@ -2834,6 +3396,11 @@ int nnue_init(const char *path) {
     NNUE_Weights *old = g_weights;
     g_weights = w;
     g_out_needs_exact = max_abs_out > NNUE_FAST_OUT_W_LIMIT;
+#if NNUE_THREATS
+    if (max_abs_out > 127) g_out_needs_exact = 1;
+    for (int b = 0; b < NNUE_OUTPUT_BUCKETS; b++)
+        for (int i = 0; i < NNUE_OUT_DIM; i++) w->out_w8[b][i] = (int8_t)w->out_w[b][i];
+#endif
     nnue_loaded = 1;
     nnue_clear_caches();
 #if defined(UNIVERSAL_BUILD)

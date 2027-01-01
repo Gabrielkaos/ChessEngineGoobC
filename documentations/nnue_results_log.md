@@ -767,8 +767,8 @@ Estimates `--base-cp-scale` from win rates instead of from GOOB's own evals, whi
 | **Training mix** (weights 20/20/60) | - | **`316 ± 9`** |
 
 * **Target mismatch (MSE) at each scale:** 260 `0.000457`, 280 `0.000184`, 300 `0.000046`, 320 `0.000017`, 340 `0.000075`, 400 `0.000604`.
-* **Limits:** the errors are one standard deviation (bootstrap) and cover sampling only. gen3 and gen5 stand in for gen1-5, gen7 for gen6-7. Sampled positions have no castling rights. Matching targets is not the same as maximizing Elo, so matches still decide.
-* **Also seen:** against gen7 the best value depends on the phase (`242 ± 20` with 25-32 pieces, `305 ± 16` with 13-24, `331 ± 29` with 12 or fewer), and the self-play sets do not share one scale (`K` 186 to 224).
+* **Limits:** the errors are one standard deviation (bootstrap) and cover sampling only. gen3 and gen5 stand in for gen3-5, gen7 for gen6-7. Sampled positions have no castling rights. Matching targets is not the same as maximizing Elo, so matches still decide.
+* **Also seen:** against gen7 the best value depends on the phase (`242 ± 20` with 25-32 pieces, `305 ± 16` with 13-24, `331 ± 29` with 12 or fewer), and the raw `K` differs between self-play sets (186 to 224), mostly because of their positions (last section of this phase).
 * **Conclusion:** `316 ± 9` supports the `320` already in production. No further Lichess-scale training is planned from this measurement.
 
 ### Scale 260 net (`goob4_p3_g7_full598m_k4_bcp260_12B`): match paused on 2026-12-31
@@ -789,10 +789,86 @@ Started before the measurement above, to test the other side of `320`. Same reci
 * **Status:** training finished; **no match has been played, so its strength is unknown.** It is not rejected. The match was paused because the measurement puts 260 well below the best value, so it is not expected to beat 320.
 * **To resume:** play it against `GOOB-4-g7-k4-bcp320` with the Phase 3.6 settings (`5+0.05`, 1T, 32 MB, conc 6, `book_test.epd`, SPRT `[0, 3]`, `ROUNDS=5000`).
 
-### Next idea, untested: one scale per self-play generation
+### One scale per self-play generation: measured, not worth training (2026-12-31)
 
-The self-play sets have different `K`: gen3 `186`, gen5 `198`, gen7 `224`. The same label therefore means a higher win rate in gen3 than in gen7. This is the same kind of mismatch as Phase 3.6, but smaller.
+The raw fit above suggested that the self-play sets need different scales. Measuring the remaining sets and adding a control for the positions shows that most of that difference comes from the openings, not the labels.
 
-* **Starting values:** to match gen7 at `400`, gen3 would use about `332` and gen5 about `354` (`400 * K / 224`). The Lichess scale would then be matched to gen7 alone, about `299 ± 13`.
-* **Needed first:** measure gen1, gen2, gen4 and gen6. The trainer has a single `--cp-scale` for all self-play records and the merged file does not store the generation, so this needs either labels rescaled while mixing into a new dataset file, or a way to mark the source.
-* **Risk:** gen1-5 and gen6-7 also start from different kinds of openings, so part of the difference in `K` may come from the positions and not from the label scale.
+* **What the training file contains:** matching sampled records of `full_li231m_sp367m_g7.bin` against each data folder found gen3, gen4, gen5, gen6 and gen7 at the rate expected for full inclusion, and gen2 at almost none (`14` matches against about `4,016` expected). The "gen1..5" part of the mix (`149.6M`) in this log and the plan is therefore gen3, gen4 and gen5. Gen-1 was already deleted before Round 2.
+* **Method:** as above, 7,500 games per set, now for gen3 to gen7 (15,000 new games for gen4 and gen6). Control: the same positions were also searched at 5,000 nodes by one engine, and `K` was fitted to its scores and the same game results. `K_label / K_search` removes the effect of the positions. Repeated with `GOOB-3-base` as the control engine. Positions with a label or search score of 1,200 or more are left out.
+
+| Set | Share of mix | `K` of labels | Raw scale (gen7 = 400) | Controlled, `GOOB-4-g7-k4-bcp320` | Controlled, `GOOB-3-base` | Mismatch left, relative to the Phase 3.6 fix |
+| --- | --- | --- | --- | --- | --- | --- |
+| gen3 | 8.3% | `187 ± 4` | `332 ± 10` | `360 ± 5` | `356 ± 4` | 7.3% |
+| gen4 | 8.3% | `189 ± 3` | `337 ± 10` | `381 ± 4` | `376 ± 4` | 1.9% |
+| gen5 | 8.3% | `198 ± 4` | `352 ± 10` | `386 ± 4` | `385 ± 5` | 0.7% |
+| gen6 | 8.4% | `219 ± 6` | `389 ± 13` | `395 ± 5` | `397 ± 5` | 0.0% |
+| gen7 | 27.9% | `225 ± 5` | `400` | `400` | `400` | - |
+| Lichess | 38.7% | `193 ± 5` | `343 ± 12` | `371 ± 7` | `360 ± 7` | (fixed in Phase 3.6) |
+
+* **Size:** the last column is the share-weighted target MSE that a per-generation scale would remove, divided by what `400 -> 320` removed for Lichess. All generations together come to **10%** of that fix. If Elo followed it in proportion, that would be about 1 to 2 Elo, less than a normal SPRT here can resolve.
+* **Recheck of 320:** with the position control, the Lichess eval scale is `360` to `371`, and adding the 15% game-result part of the self-play target gives a best `--base-cp-scale` of `311` to `325`. This agrees with `316 ± 9`.
+* **Decision:** do not train per-generation scales. Label scaling is finished unless new data uses a different labeling setup.
+
+---
+
+## GOOB 4 Phase 4F: Threat Inputs (`goob4_thr7_w512_warm_8B`) (2027-01-01)
+
+Added input features that say which pieces are attacked or defended, on top of the current `(768x4 -> 1024)x2 -> 1x8` SCReLU net. Baseline for every match: `GOOB-4-g7-k4-bcp320` (`goob4_p3_g7_full598m_k4_bcp320_12B`, `5637fb02…`).
+
+* **Input:** one feature per (relation code, piece colour, piece type, square), seen from each side and mirrored with that side's king like the piece inputs, without king buckets. Kings are never the attacked or defended piece. Index = `code * 768 + colour * 384 + type * 64 + square`.
+* **Set 7 (the one trained long):** code 0 to 5 = attacked by an enemy P, N, B, R, Q, K; code 6 = defended by an own pawn. `7 x 768 = 5,376` features. Set 3 has all 12 codes (every attacker and defender type, `9,216` features).
+* **Weights:** `int8` at `QA = 255`, feeding only the first `W` accumulator neurons. Net file version 5: threat rows after `ft_b`; trailer flag bit 3, byte 28 = set, byte 29 = `W / 64`.
+* **Training:** warm start from `goob4_p3_g7_full598m_k4_bcp320_12B/last.ckpt` with threat rows at zero and a fresh optimizer; same `597.7M` file and Phase 3.6 loss settings.
+
+### Choosing the set (300M samples each, 10,000 nodes per move)
+
+| Net | Threat inputs | `val.bin` | Games | W - L - D | Elo, equal nodes |
+| :--- | :--- | ---: | ---: | :---: | ---: |
+| production | none | `0.005114` | - | - | - |
+| `w0` | none (control) | `0.005125` | 200 | 67 - 60 - 73 | `+12 ± 34` |
+| `w6` | weakest attacker x defended, no pawn victims, `W=1024` | `0.004963` | 2,000 | 712 - 645 - 643 | `+11.64 ± 11.41` |
+| `w1` | weakest attacker x defended, `W=1024` | `0.004871` | 2,000 | 786 - 612 - 602 | `+30.30 ± 11.06` |
+| `w7h` | set 7, `W=512` | `0.004933` | 3,000 | 1,145 - 885 - 970 | `+30.19 ± 9.41` |
+| `w7` | set 7, `W=1024` | `0.004857` | 3,000 | 1,160 - 869 - 971 | `+33.81 ± 9.15` |
+| `w3h` | set 3, `W=512` | `0.004848` | 3,000 | 1,175 - 841 - 984 | `+38.84 ± 9.30` |
+| `w3` | set 3, `W=1024` | `0.004746` | 2,000 | 848 - 521 - 631 | `+57.32 ± 11.45` |
+
+### What the slowdown costs (300M nets, `5+0.05`, fixed 1,800 games)
+
+| Net | NPS alone / six at once | W - L - D | Elo, equal nodes | Elo, timed |
+| :--- | :---: | :---: | ---: | ---: |
+| set 7, `W=512` | `-23%` / `-26%` | 400 - 494 - 906 | `+30` | **`-18.16 ± 8.79`** |
+| set 3, `W=1024` | `-44%` / `-48%` | 350 - 560 - 890 | `+57` | **`-40.72 ± 8.92`** |
+
+Ptnml(0-2): `[9, 284, 408, 190, 9]` and `[28, 309, 415, 141, 7]`. The timed games ran beside GPU training. From equal nodes to timed play the nets lost about 48 and 98 Elo.
+
+### Long run: `goob4_thr7_w512_warm_8B` (set 7, `W=512`)
+
+* `8,000M` samples, `488,281` steps, peak `lr=1e-3`, `11,370s` (3h 10m). `val.bin=0.004765` (production `0.005114`), `val_gen3=0.003686`, `val_gen4=0.003818`, `val_gen5=0.003697`, `val_gen6=0.003930`, `val_gen7=0.003980`.
+* Export: `9,078,848` bytes, `clamped=0`, `max|q_out_w|=127`, `acc_bound=[-15278, 9912]`, largest threat weight `127`, sha256 `9e348d17…`.
+* **Inference:** each side starts from its nearest computed ancestor with the same mirror and bucket, else from the Finny cache. Changes come from XOR of attack bitboards (NEON fills for both sides at once). Per evaluation and side: about `4.9` threat rows and `2.8` piece rows.
+* **Speed:** `bench 13`, idle: `2,597,679` vs `3,268,570` nps (**`-20.5%`**). Measured with the 300M net, working out the changes costs about `33 ns` per node and adding the rows about `48 ns`, on top of `328 ns` for production. Fetching row addresses four at a time saved about 3%; a byte dot product for the output, one pass for both sides and prefetching gave no clear gain.
+* **Correctness:** NEON, scalar and a separate reference engine that rebuilds the inputs from scratch all search `1,318,891` nodes at `bench 12`. Attack maps match the table lookups. Mate, stalemate, 4-thread and clock checks pass. With threats switched off the code still gives production's `1,371,629`.
+
+| Run | TC / Nodes | Games | W - L - D | Elo | Result |
+| :--- | :---: | ---: | :---: | ---: | :--- |
+| `L8` | `10,000` nodes, 1T, 32 MB, conc 6 | 3,000 | 1,197 - 853 - 950 | **`+40.02 ± 9.46`** | Stronger per node |
+| `goob4-thr7w512-8B-stc` (SPRT `[0, 3]`, `book_test.epd`, 10,000-game cap) | `5+0.05`, 1T, 32 MB, conc 6 | 2,586 | 702 - 600 - 1,284 | **`+13.71 ± 6.86`** | **Accepted (H1, LLR +2.97)** |
+| `goob4-thr7w512-8B-ltc` (SPRT `[0, 3]`, `book_test.epd`, 1,300-game cap) | `30+0.3`, 1T, 32 MB, conc 6 | 1,042 | 304 - 271 - 467 | `+11.01 ± 10.53` | No verdict (LLR +0.99), stopped early |
+
+`goob4-thr7w512-8B-stc`: score 51.97%, Ptnml(0-2) `[5, 267, 651, 361, 9]`, nElo `+26.80 ± 13.39`, `1h 42m`, no illegal moves, disconnects, stalls or time losses. The threat net searched `17.362` plies per move against `17.667` (`-0.305`) at the same move time (`122.1` vs `123.0 ms`). A test that stops early tends to overstate the gain a little.
+
+`goob4-thr7w512-8B-ltc`: score 51.58%, Ptnml(0-2) `[1, 108, 272, 137, 3]`, nElo `+22.07 ± 21.10`, `4h 21m`, no illegal moves, disconnects, stalls or time losses; `22.309` plies per move against `22.667` (`-0.358`). The user stopped it at 1,042 of 1,300 games and accepted the net. The SPRT reached neither bound, so this match does not prove a gain at `30+0.3`; it shows no sign that the STC gain disappears with more time.
+
+The swing from the 300M net's `-18` to `+14` is larger than the `+10` at equal nodes suggests. The engine is also about 3.6% faster, and the 300M games shared the machine with GPU training, which may have slowed the threat net more. That was not tested.
+
+### Promotion (2027-01-01)
+
+Promoted **`goob4_thr7_w512_warm_8B`** on the STC result (`+13.71 ± 6.86` Elo over `GOOB-4-g7-k4-bcp320`, `2,586` games, `LLR +2.97`):
+
+* **Promoted:** `src/weights/quantised.bin` is now a copy of `tools/nnue_project/checkpoints/goob4_thr7_w512_warm_8B/quantised.bin` (`9,078,848` bytes, sha256 `9e348d17…`).
+* **Previous net:** kept read-only as `src/weights/quantised_goob4_g7_k4_bcp320_old.bin` (sha256 `5637fb02…`). It needs a build with `NNUE_THREATS=0 EVALFILE=weights/quantised_goob4_g7_k4_bcp320_old.bin`; a threat build refuses it with a message and keeps its built-in net.
+* **Code:** engine and trainer support merged into `main`; `NNUE_THREATS=7` and `NNUE_THR_WIDTH=512` are the makefile defaults.
+* **New baseline for matches:** `tools/sprt/bin/GOOB-4-thr7w512-8B`.
+* **Verification:** rebuilt `native`, `apple-silicon` and `datagen` with the new net embedded. `bench.py 12` = `746,543` and built-in `bench 12` = `1,318,891` nodes on both builds. TT tests 7/7, `test_incremental` 15/15, `perft 4` = `197,281`, and the mate, stalemate, 4-thread and clock checks pass.
+* **Open before an x86 release:** the fast accumulator code exists only for ARM NEON. x86 builds search the same nodes but use plain loops for the threat rows, whose speed has not been measured, so the Elo results above hold for Apple Silicon only.

@@ -4,7 +4,10 @@
 #include <metal_stdlib>
 using namespace metal;
 
-constant uint MAX_FEATS = 32;
+#ifndef MAX_FEATS_N
+#define MAX_FEATS_N 32
+#endif
+constant uint MAX_FEATS = MAX_FEATS_N;
 constant uint STRIPE_COUNT = 32;
 constant uint NUM_OUTPUT_BUCKETS = 8;
 
@@ -29,12 +32,14 @@ struct TrainParams {
     float clip_limit;
     uint num_features;   // 768
     float ft_lr_scale;
+    uint thr_base;       // first threat feature index (K * 768)
+    uint thr_width;      // threat rows feed neurons 0..thr_width-1
 };
 
 struct BatchMeta {
     uint8_t feat_count;
     uint8_t bucket;
-    uint16_t pad;
+    uint16_t pieces;     // features 0..pieces-1 are piece rows, the rest threat rows
     float target;
 };
 
@@ -77,6 +82,8 @@ kernel void forward_val_kernel(
     threadgroup float tg_sum[8];
 
     uint count = meta[pos].feat_count;
+    uint pieces = meta[pos].pieces;
+    uint T0 = p.thr_base * p.l1_size;
     uint bucket = meta[pos].bucket;
     if (tid < count) {
         tg_us[tid] = us_feats[pos * MAX_FEATS + tid];
@@ -99,7 +106,17 @@ kernel void forward_val_kernel(
         float t_lo = u_lo;
         float t_hi = u_hi;
 
-        for (uint j = 0; j < count; j++) {
+        if (idx_lo < p.thr_width) for (uint j = pieces; j < count; j++) {
+            uint uf = T0 + (uint(tg_us[j]) - p.thr_base) * p.thr_width;
+            uint tf = T0 + (uint(tg_them[j]) - p.thr_base) * p.thr_width;
+            u_lo += ft_eff[uf + idx_lo];
+            t_lo += ft_eff[tf + idx_lo];
+            if (idx_hi < p.thr_width) {
+                u_hi += ft_eff[uf + idx_hi];
+                t_hi += ft_eff[tf + idx_hi];
+            }
+        }
+        for (uint j = 0; j < pieces; j++) {
             uint uf = uint(tg_us[j]) * L1;
             uint tf = uint(tg_them[j]) * L1;
             u_lo += ft_eff[uf + idx_lo];
@@ -174,6 +191,8 @@ kernel void fwd_bwd_kernel(
 
     for (uint pos = start_pos; pos < end_pos; pos++) {
         uint count = meta[pos].feat_count;
+        uint pieces = meta[pos].pieces;
+        uint T0 = p.thr_base * p.l1_size;
         uint bucket = meta[pos].bucket;
         float target = meta[pos].target;
 
@@ -196,7 +215,17 @@ kernel void fwd_bwd_kernel(
             float tl = ul;
             float th = uh;
 
-            for (uint j = 0; j < count; j++) {
+            if (idx_lo < p.thr_width) for (uint j = pieces; j < count; j++) {
+                uint uf = T0 + (uint(tg_us[j]) - p.thr_base) * p.thr_width;
+                uint tf = T0 + (uint(tg_them[j]) - p.thr_base) * p.thr_width;
+                ul += ft_eff[uf + idx_lo];
+                tl += ft_eff[tf + idx_lo];
+                if (idx_hi < p.thr_width) {
+                    uh += ft_eff[uf + idx_hi];
+                    th += ft_eff[tf + idx_hi];
+                }
+            }
+            for (uint j = 0; j < pieces; j++) {
                 uint uf = uint(tg_us[j]) * L1;
                 uint tf = uint(tg_them[j]) * L1;
                 ul += ft_eff[uf + idx_lo];
@@ -303,7 +332,17 @@ kernel void fwd_bwd_kernel(
             atomic_fetch_add_explicit(&ft_bias_grad[fb_base + idx_lo], du_lo + dt_lo, memory_order_relaxed);
             atomic_fetch_add_explicit(&ft_bias_grad[fb_base + idx_hi], du_hi + dt_hi, memory_order_relaxed);
 
-            for (uint j = 0; j < count; j++) {
+            if (idx_lo < p.thr_width) for (uint j = pieces; j < count; j++) {
+                uint uf = T0 + (uint(tg_us[j]) - p.thr_base) * p.thr_width;
+                uint tf = T0 + (uint(tg_them[j]) - p.thr_base) * p.thr_width;
+                if (du_lo != 0.0f) atomic_fetch_add_explicit(&ft_eff_grad[uf + idx_lo], du_lo, memory_order_relaxed);
+                if (dt_lo != 0.0f) atomic_fetch_add_explicit(&ft_eff_grad[tf + idx_lo], dt_lo, memory_order_relaxed);
+                if (idx_hi < p.thr_width) {
+                    if (du_hi != 0.0f) atomic_fetch_add_explicit(&ft_eff_grad[uf + idx_hi], du_hi, memory_order_relaxed);
+                    if (dt_hi != 0.0f) atomic_fetch_add_explicit(&ft_eff_grad[tf + idx_hi], dt_hi, memory_order_relaxed);
+                }
+            }
+            for (uint j = 0; j < pieces; j++) {
                 uint uf = uint(tg_us[j]) * L1;
                 uint tf = uint(tg_them[j]) * L1;
                 if (du_lo != 0.0f) atomic_fetch_add_explicit(&ft_eff_grad[uf + idx_lo], du_lo, memory_order_relaxed);
@@ -452,4 +491,25 @@ kernel void adamw_dense_step(
         if (p.clip_limit > 0.0f) w = clamp(w, -p.clip_limit, p.clip_limit);
         out_b[i] = w;
     }
+}
+
+// AdamW step for the threat rows, which live in ft_eff after the king-bucketed piece rows
+kernel void adamw_thr_step(
+    device float *w_buf [[buffer(0)]],
+    device float *m_buf [[buffer(1)]],
+    device float *v_buf [[buffer(2)]],
+    device float *g_buf [[buffer(3)]],
+    constant TrainParams &p [[buffer(4)]],
+    constant float &limit [[buffer(5)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    float g = g_buf[gid];
+    float m = p.beta1 * m_buf[gid] + (1.0f - p.beta1) * g;
+    float v = p.beta2 * v_buf[gid] + (1.0f - p.beta2) * (g * g);
+    if (g != 0.0f) g_buf[gid] = 0.0f;
+    m_buf[gid] = m;
+    v_buf[gid] = v;
+    float w = w_buf[gid];
+    w = w * (1.0f - p.lr * p.weight_decay) - p.lr * (m / p.bc1) / (sqrt(v / p.bc2) + p.eps);
+    w_buf[gid] = clamp(w, -limit, limit);
 }

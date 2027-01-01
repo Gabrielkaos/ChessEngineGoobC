@@ -1352,6 +1352,31 @@ Seven follow-up micro-optimizations were profiled and tested on `opt/phase5-pass
 
 ---
 
+## 67.7. Round 68: Eval-Change History (`s1-evaldiff`, December 31, 2026)
+
+* **Baseline:** `tools/sprt/bin/GOOB-4-g7-k4-bcp320` (`main` `b44f36a`, `bench.py 12 = 621,595`, built-in `bench 12 = 1,371,629`).
+* **Change:** After the static eval, the opponent's previous quiet move is rewarded or punished in `histtable` by how much the eval moved in its favour (Stockfish 19's `evalDiff` idea): `clamp(-(staticEval + parent staticEval) + 40, -150, 150) * 4`. Skipped at the root, in singular searches, when either node is in check, and after captures, promotions and null moves. Stockfish's pawn-history half was not included.
+* **Tuning before the match:** The first setting (offset `80`, multiplier `8`) grew `bench 14` by 44% (`5,668,934` nodes against `3,923,801`). Offset `40`, multiplier `4` was chosen from an 11-setting node-count scan (`3,238,452`, `-17.5%`). No games were used to choose it.
+* **Correctness:** `perft` start position depth 5 `= 4,865,609`, Kiwipete depth 4 `= 4,085,603`, TT tests passed, mate, stalemate, `4T` and clock checks OK, no measurable NPS change. `bench.py 12 = 623,006`.
+* **SPRT (`tools/sprt/logs/goob4-s1-evaldiff-stc.log`):** `fastchess`, `TC=5+0.05`, `Threads=1`, `Hash=32MB`, `concurrency=6`, `book=tools/book_test.epd`, `SPRT [0.00, 3.00]` (`logistic`).
+  * **Result:** `2,880` games (`684W - 713L - 1,483D`, `49.50%`), Ptnml `[2, 369, 732, 330, 7]`.
+  * **Elo:** `-3.50 ± 6.41`, `LOS 14.23%`, `LLR -1.40` of `±2.94`.
+* **Verdict:** **Rejected, stopped early by the user before an SPRT verdict.** The score was negative but within the error bar, so this shows no sign of a gain, not a proven loss. Never applied to `main`; patch kept locally in `tools/sprt/logs/goob4-evaldiff.patch`.
+
+---
+
+## 67.8. Round 69: Softer Fail-High Scores (`s1-softbeta`, December 31, 2026)
+
+* **Baseline:** `tools/sprt/bin/GOOB-4-g7-k4-bcp320` (`main` `b44f36a`).
+* **Change:** Fail-high scores are pulled towards beta: `(bestScore * depth + beta) / (depth + 1)` in `AlphaBeta()` and `(best + beta) / 2` in `Quiescence()`, never for mate or tablebase scores (Stockfish 19 idea). `bench.py 12 = 864,791`, built-in `bench 14` `-12.4%` nodes, no measurable NPS change; perft, TT, mate, stalemate, `4T` and clock checks OK.
+* **SPRT (`tools/sprt/logs/goob4-s1-softbeta-stc.log`):** `fastchess`, `TC=5+0.05`, `Threads=1`, `Hash=32MB`, `concurrency=6`, `book=tools/book_test.epd`, `SPRT [0.00, 3.00]` (`logistic`).
+  * **Result:** `4,124` games (`1,011W - 985L - 2,128D`, `50.32%`), Ptnml `[8, 515, 996, 529, 14]`.
+  * **Elo:** `+2.19 ± 5.56`, `LOS 78.02%`, `LLR +0.26` of `±2.94`.
+* **Verdict:** **Not accepted, stopped early by the user before an SPRT verdict.** The score was slightly positive but well inside the error bar, so this is inconclusive, not a failure. Never applied to `main`; patch kept locally in `tools/sprt/logs/goob4-softbeta.patch`.
+* **Not run:** the third idea of this set, correction-aware reductions (`tools/sprt/logs/goob4-corrlmr.patch`, binary `GOOB-4-s1-corrlmr`), was built and checked but has not been matched.
+
+---
+
 ## 68. Summary of All Merged Features on `main`
 
 1. `search/pawn-history-key`: Pawn history indexed strictly by pawn structure (`pawnHistIndex()`).

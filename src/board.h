@@ -41,8 +41,38 @@ typedef struct {
     uint8_t refresh[COLOR_NB];  /* 1 when side's king crossed a mirror or king-bucket boundary */
 } DirtyPiece;
 
+/* Threat inputs, by set id of tools/nnue_project/metal_trainer/threats.h:
+ *   0 = off (nets up to GOOBNNUE v3)
+ *   7 = enemy piece types attacking each piece, and whether an own pawn defends it
+ *   3 = every piece type attacking or defending each piece
+ * They feed only the first NNUE_THR_WIDTH neurons, which keeps updates cheap. */
+#ifndef NNUE_THREATS
+#define NNUE_THREATS 7
+#endif
+#if NNUE_THREATS != 0 && NNUE_THREATS != 3 && NNUE_THREATS != 7
+#error "NNUE_THREATS must be 0, 3 or 7"
+#endif
+#ifndef NNUE_THR_WIDTH
+#define NNUE_THR_WIDTH 512
+#endif
+
+#if NNUE_THREATS
+#define NNUE_THR_CODES (NNUE_THREATS == 7 ? 7 : 12)
+/* Everything the input features depend on, packed as bitboards so that the
+ * difference between any two positions is a handful of XORs. */
+typedef struct {
+    int8_t pieces[BOARD_NUMS_SQ];
+    U64 p0, p1, p2;             /* bits 0..2 of the piece type on each square (0 = empty) */
+    U64 col;                    /* black pieces */
+    U64 rel[NNUE_THR_CODES];    /* non-king pieces attacked by an enemy P N B R Q K, then defended by an own P (set 3: P N B R Q K) */
+} NNUE_State;
+#endif
+
 typedef struct {
     ALIGN64 int16_t accumulation[COLOR_NB][NNUE_ACC_SIZE];
+#if NNUE_THREATS
+    NNUE_State state;
+#endif
     uint8_t computed[COLOR_NB];
     uint8_t flip[COLOR_NB];     /* 0 or 7: horizontal square XOR mask for perspective */
     uint8_t bucket[COLOR_NB];   /* 0..NNUE_KING_BUCKETS-1: own-king bucket for perspective */
@@ -51,7 +81,11 @@ typedef struct {
 /* Finny table entry: caches accumulator and piece bitboards per (perspective, flip, bucket) */
 typedef struct {
     ALIGN64 int16_t acc[NNUE_ACC_SIZE];
+#if NNUE_THREATS
+    NNUE_State state;
+#else
     U64 pieceBB[COLOR_NB][PIECE_TYPE_NB];
+#endif
     uint32_t gen;
 } NNUE_CacheEntry;
 

@@ -26,7 +26,10 @@ Schoenemann-0.5.0 / bullet style, `(768xK -> 1024)x2 -> 1x8` (`K = 4` factorized
 - Exported `quantised.bin` files end with a 48-byte `GOOBNNUE` v2 architecture
   trailer (`<8sIIIII20s`: magic `"GOOBNNUE"`, version `2`, flags `bit 0 = mirror`,
   `king_buckets`, `hidden_size`, `output_buckets`, 20 zero bytes) verified by
-  `src/nnue_loader.h` and `check_net.py`.
+  `src/nnue_loader.h` and `check_net.py`. Nets with threat inputs (Metal trainer
+  only) are version `5`: flag `bit 3`, then the threat set and the width / 64 in the
+  first two of the 20 bytes, and an `int8` block of threat rows between the feature
+  biases and the output weights. `check_net.py` does not read them.
 
 ## Layout
 
@@ -51,7 +54,8 @@ scripts/
   test_r2_tools.py      tests for the Round 2 trainer and mixer flags
 metal_trainer/          Apple Silicon Metal GPU trainer, mixer, and eval auditor
   Makefile              builds metal_trainer and mix_records
-  metal_trainer.mm      Objective-C++ driver (SCReLU & PairwiseCReLU, K=1/4/8, GOOBNNUE v2/v3 export)
+  metal_trainer.mm      Objective-C++ driver (SCReLU & PairwiseCReLU, K=1/4/8, GOOBNNUE v2/v3/v5 export)
+  threats.h             threat input features (sets 1..7), shared by training and validation
   nnue_metal.metal      Metal compute shaders for sparse FT + forward/backward + AdamW
   mix_records.cpp       fast C++ out-of-core dataset mixer and bucket shuffler
   eval_audit.c          engine-vs-record evaluation audit tool
@@ -130,6 +134,7 @@ either limit; the engine then falls back to its slower exact kernel.
 For multi-billion-sample from-scratch runs on Apple Silicon GPUs (M1–M5+), `metal_trainer/` implements a standalone C++/Objective-C++ trainer using Metal compute shaders (`nnue_metal.metal`) without PyTorch or NumPy dependencies:
 
 - **`metal_trainer.mm` + `nnue_metal.metal`:** Trains `SCReLU` (`GOOBNNUE` v2) and optional `PairwiseCReLU` (`GOOBNNUE` v3) networks with `K = 1, 4, or 8` factorized king buckets, AdamW with separate `--ft-lr-scale`, `--weight-decay`, and `--bucket-decay`, cosine LR with warmup, checkpoint/resume (`last.ckpt`), multi-holdout validation curves (`curve.csv`), and direct `quantised.bin` export.
+- **Threat inputs (`threats.h`):** `--threats <set>` adds features for attacked and defended pieces, stored as extra rows after the piece rows. `--thr-width 256|512` limits them to the first neurons, `--thr-lr-scale` scales their learning rate. The engine supports sets `7` (enemy attacker types plus pawn defenders, production) and `3` (every attacker and defender type); the others were experiments (`documentations/nnue_results_log.md`, Phase 4F). `--init-from <last.ckpt>` warm starts from another run's weights with a fresh optimizer and schedule; missing threat rows start at zero. Production recipe: `--threats 7 --thr-width 512`.
 - **`mix_records.cpp`:** Fast out-of-core C++ mixer and bucket shuffler for 68-byte record files.
 - **`eval_audit.c`:** Audits a compiled engine's `nnue_eval()` predictions against recorded centipawn labels (`mean|rec|`, `mean|nnue|`, ratio, OLS slope, correlation, MAE).
 - Build with `make -C tools/nnue_project/metal_trainer` (compiled binaries and `data_goob4/` mixes are git-ignored).
@@ -137,4 +142,4 @@ For multi-billion-sample from-scratch runs on Apple Silicon GPUs (M1–M5+), `me
 To use a new net, either point the `EvalFile` UCI option at it or rebuild the
 engine with it as `src/weights/quantised.bin` (embedded at build time, with
 matching `NNUE_MIRROR=0/1`, `NNUE_KING_BUCKETS=1/4/8`, `NNUE_HIDDEN_SIZE`, and
-`NNUE_PAIRWISE=0/1`).
+`NNUE_PAIRWISE=0/1`, `NNUE_THREATS=0/3/7` and `NNUE_THR_WIDTH`).

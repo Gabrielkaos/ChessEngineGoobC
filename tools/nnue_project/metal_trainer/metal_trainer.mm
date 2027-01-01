@@ -20,12 +20,15 @@
 #include <thread>
 #include <vector>
 
-static constexpr uint32_t MAX_FEATS = 32;
+#include "threats.h"
+
+static uint32_t MAX_FEATS = 32;   // pieces plus threat features, set once at startup
 static constexpr uint32_t STRIPE_COUNT = 32;
 static constexpr uint32_t NUM_OUTPUT_BUCKETS = 8;
 static constexpr uint32_t NUM_FEATURES = 768;
 static constexpr float QA = 255.0f;
 static constexpr float QB = 64.0f;
+static constexpr float THR_LIMIT = 127.0f / 255.0f;   // threat rows are exported as int8 at scale QA
 static constexpr int FAST_OUT_W_LIMIT = 128;
 
 #pragma pack(push, 1)
@@ -70,12 +73,14 @@ struct TrainParams {
     float clip_limit;
     uint32_t num_features;
     float ft_lr_scale;
+    uint32_t thr_base;
+    uint32_t thr_width;
 };
 
 struct BatchMeta {
     uint8_t feat_count;
     uint8_t bucket;
-    uint16_t pad;
+    uint16_t pieces;
     float target;
 };
 
@@ -132,9 +137,12 @@ static void decode_batch(
     float cp_scale,
     float base_cp_scale,
     float wdl_lambda,
-    bool pure_eval_override = false
+    bool pure_eval_override = false,
+    int threats = 0
 ) {
-    for (uint32_t p = 0; p < count; p++) {
+    const uint32_t chunk = 1024;
+    dispatch_apply((count + chunk - 1) / chunk, DISPATCH_APPLY_AUTO, ^(size_t ci) {
+    for (uint32_t p = static_cast<uint32_t>(ci) * chunk; p < std::min<uint32_t>(count, (static_cast<uint32_t>(ci) + 1) * chunk); p++) {
         const BinaryRecord &r = recs[p];
         int wk = 0, bk = 0;
         for (int sq = 0; sq < 64; sq++) {
@@ -159,7 +167,7 @@ static void decode_batch(
             int pt = (c - 1) % 6;
             uint16_t wf = static_cast<uint16_t>(bkt_w * 768 + color * 384 + pt * 64 + (sq ^ flip_w));
             uint16_t bf = static_cast<uint16_t>(bkt_b * 768 + (color ^ 1) * 384 + pt * 64 + ((sq ^ 56) ^ flip_b));
-            if (fc < MAX_FEATS) {
+            if (fc < 32) {
                 if (stm == 0) {
                     dst_us[fc] = wf;
                     dst_th[fc] = bf;
@@ -191,11 +199,21 @@ static void decode_batch(
             }
         }
 
+        meta[p].pieces = static_cast<uint16_t>(fc);
+        if (threats) {
+            uint16_t tw[160], tb[160];
+            int n = threat_features(threats, r.board, flip_w, flip_b, tw, tb, static_cast<int>(MAX_FEATS - 32));
+            uint16_t base = static_cast<uint16_t>(king_buckets * 768);
+            for (int i = 0; i < n; i++, fc++) {
+                dst_us[fc] = static_cast<uint16_t>(base + (stm == 0 ? tw[i] : tb[i]));
+                dst_th[fc] = static_cast<uint16_t>(base + (stm == 0 ? tb[i] : tw[i]));
+            }
+        }
         meta[p].feat_count = static_cast<uint8_t>(fc);
         meta[p].bucket = static_cast<uint8_t>(out_bkt);
-        meta[p].pad = 0;
         meta[p].target = target;
     }
+    });
 }
 
 struct Config {
@@ -208,6 +226,10 @@ struct Config {
     uint32_t l1_size = 1024;
     uint32_t king_buckets = 4;
     bool mirror = true;
+    int threats = 0;           // see threats.h
+    float thr_lr_scale = 1.0f;
+    uint32_t thr_width = 0;    // neurons that receive threat rows (0 = all)
+    std::string init_path;     // warm start: weights only, fresh optimizer and schedule
     uint32_t batch_size = 16384;
     uint64_t total_samples = 5000000000ULL;
     float lr = 1e-3f;
@@ -240,6 +262,12 @@ struct MetalTrainer {
     id<MTLComputePipelineState> pso_fwd_bwd = nil;
     id<MTLComputePipelineState> pso_adam_ft = nil;
     id<MTLComputePipelineState> pso_adam_dense = nil;
+    id<MTLComputePipelineState> pso_adam_thr = nil;
+    int threats = 0;
+    uint32_t thr_w = 0;        // neurons that receive threat rows
+    size_t n_thr = 0;          // threat floats after the piece rows in ft_eff
+    float thr_lr_scale = 1.0f;
+    id<MTLBuffer> buf_thr_m = nil, buf_thr_v = nil;
 
     uint32_t l1 = 1024;
     uint32_t K = 4;
@@ -269,6 +297,11 @@ struct MetalTrainer {
         arch = cfg.arch_type;
         out_dim = (arch == 0) ? (2 * l1) : l1;
         batch_size = cfg.batch_size;
+        threats = cfg.threats;
+        thr_lr_scale = cfg.thr_lr_scale;
+        thr_w = cfg.thr_width ? cfg.thr_width : l1;
+        n_thr = static_cast<size_t>(threat_dims(threats)) * thr_w;
+        MAX_FEATS = 32 + threat_max_active(threats);
 
         device = MTLCreateSystemDefaultDevice();
         if (!device) {
@@ -286,6 +319,7 @@ struct MetalTrainer {
             return false;
         }
 
+        src = [[NSString stringWithFormat:@"#define MAX_FEATS_N %u\n", MAX_FEATS] stringByAppendingString:src];
         MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
         if (@available(macOS 13.0, *)) {
             opts.languageVersion = MTLLanguageVersion3_0;
@@ -317,7 +351,8 @@ struct MetalTrainer {
         pso_fwd_bwd = make_pso("fwd_bwd_kernel");
         pso_adam_ft = make_pso("adamw_ft_step");
         pso_adam_dense = make_pso("adamw_dense_step");
-        if (!pso_fold || !pso_fwd_val || !pso_fwd_bwd || !pso_adam_ft || !pso_adam_dense) return false;
+        pso_adam_thr = make_pso("adamw_thr_step");
+        if (!pso_adam_thr || !pso_fold || !pso_fwd_val || !pso_fwd_bwd || !pso_adam_ft || !pso_adam_dense) return false;
 
         auto alloc_f = [&](size_t count) -> id<MTLBuffer> {
             id<MTLBuffer> b = [device newBufferWithLength:count * sizeof(float) options:MTLResourceStorageModeShared];
@@ -337,8 +372,12 @@ struct MetalTrainer {
         buf_ft_buckets_m = alloc_f(n_bkt);
         buf_ft_buckets_v = alloc_f(n_bkt);
 
-        buf_ft_eff = alloc_f(n_bkt);
-        buf_ft_eff_grad = alloc_f(n_bkt);
+        buf_ft_eff = alloc_f(n_bkt + n_thr);
+        buf_ft_eff_grad = alloc_f(n_bkt + n_thr);
+        if (n_thr) {
+            buf_thr_m = alloc_f(n_thr);
+            buf_thr_v = alloc_f(n_thr);
+        }
 
         buf_ft_bias = alloc_f(l1);
         buf_ft_bias_m = alloc_f(l1);
@@ -399,6 +438,8 @@ struct MetalTrainer {
         tp.l1_size = l1;
         tp.king_buckets = K;
         tp.num_features = NUM_FEATURES;
+        tp.thr_base = K * NUM_FEATURES;
+        tp.thr_width = thr_w;
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         [enc setComputePipelineState:pso_fold];
@@ -457,6 +498,24 @@ struct MetalTrainer {
             [enc endEncoding];
         }
 
+        // 2b. AdamW on the threat rows
+        if (n_thr) {
+            size_t off = static_cast<size_t>(K) * NUM_FEATURES * l1 * sizeof(float);
+            TrainParams tt = tp;
+            tt.lr = tp.lr * thr_lr_scale;
+            float limit = THR_LIMIT;
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:pso_adam_thr];
+            [enc setBuffer:buf_ft_eff offset:off atIndex:0];
+            [enc setBuffer:buf_thr_m offset:0 atIndex:1];
+            [enc setBuffer:buf_thr_v offset:0 atIndex:2];
+            [enc setBuffer:buf_ft_eff_grad offset:off atIndex:3];
+            [enc setBytes:&tt length:sizeof(tt) atIndex:4];
+            [enc setBytes:&limit length:sizeof(limit) atIndex:5];
+            [enc dispatchThreads:MTLSizeMake(n_thr, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+            [enc endEncoding];
+        }
+
         // 3. AdamW dense step (ft_bias, out_w, out_b, stripe reduction & zeroing)
         {
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -493,6 +552,8 @@ struct MetalTrainer {
         tp.out_dim = out_dim;
         tp.scale_ratio = scale_ratio;
         tp.num_features = NUM_FEATURES;
+        tp.thr_base = K * NUM_FEATURES;
+        tp.thr_width = thr_w;
 
         id<MTLCommandBuffer> cb = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -520,7 +581,7 @@ struct MetalTrainer {
             std::fprintf(stderr, "Warning: failed to save checkpoint %s\n", path.c_str());
             return;
         }
-        uint32_t magic = 0x474D5431; // "GMT1"
+        uint32_t magic = threats ? 0x474D5432 : 0x474D5431; // "GMT2" (threat rows appended) or "GMT1"
         fwrite(&magic, 4, 1, f);
         fwrite(&arch, 4, 1, f);
         fwrite(&l1, 4, 1, f);
@@ -536,15 +597,25 @@ struct MetalTrainer {
         write_buf(buf_ft_bias); write_buf(buf_ft_bias_m); write_buf(buf_ft_bias_v);
         write_buf(buf_out_w); write_buf(buf_out_w_m); write_buf(buf_out_w_v);
         write_buf(buf_out_b); write_buf(buf_out_b_m); write_buf(buf_out_b_v);
+        if (threats) {
+            uint32_t set = static_cast<uint32_t>(threats) | thr_w << 8;
+            fwrite(&set, 4, 1, f);
+            fwrite(static_cast<const float *>([buf_ft_eff contents]) + static_cast<size_t>(K) * NUM_FEATURES * l1, sizeof(float), n_thr, f);
+            write_buf(buf_thr_m); write_buf(buf_thr_v);
+        }
         fclose(f);
         std::rename(tmp.c_str(), path.c_str());
     }
 
-    bool load_checkpoint(const std::string &path, uint64_t &out_step, uint64_t &out_seed) {
+    // weights_only: warm start. Optimizer state stays zero, and a checkpoint without threat
+    // rows is accepted (they start at zero, so the net starts out identical).
+    bool load_checkpoint(const std::string &path, uint64_t &out_step, uint64_t &out_seed, bool weights_only = false) {
         FILE *f = std::fopen(path.c_str(), "rb");
         if (!f) return false;
         uint32_t magic, c_arch, c_l1, c_K;
-        if (fread(&magic, 4, 1, f) != 1 || magic != 0x474D5431) { fclose(f); return false; }
+        if (fread(&magic, 4, 1, f) != 1 || (magic != 0x474D5431 && magic != 0x474D5432)) { fclose(f); return false; }
+        bool has_thr = magic == 0x474D5432;
+        if ((threats != 0) != has_thr && !(weights_only && !has_thr)) { fclose(f); return false; }
         fread(&c_arch, 4, 1, f);
         fread(&c_l1, 4, 1, f);
         fread(&c_K, 4, 1, f);
@@ -563,7 +634,19 @@ struct MetalTrainer {
         read_buf(buf_ft_bias); read_buf(buf_ft_bias_m); read_buf(buf_ft_bias_v);
         read_buf(buf_out_w); read_buf(buf_out_w_m); read_buf(buf_out_w_v);
         read_buf(buf_out_b); read_buf(buf_out_b_m); read_buf(buf_out_b_v);
+        if (has_thr) {
+            uint32_t set = 0;
+            fread(&set, 4, 1, f);
+            if (set != (static_cast<uint32_t>(threats) | thr_w << 8)) { std::fprintf(stderr, "FATAL: checkpoint threat set mismatch\n"); fclose(f); return false; }
+            fread(static_cast<float *>([buf_ft_eff contents]) + static_cast<size_t>(K) * NUM_FEATURES * l1, sizeof(float), n_thr, f);
+            read_buf(buf_thr_m); read_buf(buf_thr_v);
+        }
         fclose(f);
+        if (weights_only) {
+            for (id<MTLBuffer> b : {buf_ft_shared_m, buf_ft_shared_v, buf_ft_buckets_m, buf_ft_buckets_v, buf_ft_bias_m, buf_ft_bias_v,
+                                    buf_out_w_m, buf_out_w_v, buf_out_b_m, buf_out_b_v}) std::memset([b contents], 0, [b length]);
+            if (threats) { std::memset([buf_thr_m contents], 0, [buf_thr_m length]); std::memset([buf_thr_v contents], 0, [buf_thr_v length]); }
+        }
         fold_sync();
         return true;
     }
@@ -616,6 +699,14 @@ struct MetalTrainer {
             if (lo < min_lo) min_lo = lo;
         }
 
+        std::vector<int8_t> q_thr(n_thr);
+        int thr_max = 0;
+        for (size_t i = 0; i < n_thr; i++) {
+            float v = std::round(ft_eff[n_ft + i] * QA);
+            q_thr[i] = static_cast<int8_t>(std::max(-127.0f, std::min(127.0f, v)));
+            thr_max = std::max(thr_max, std::abs(static_cast<int>(q_thr[i])));
+        }
+
         GOOBTrailer tr{};
         std::memcpy(tr.magic, "GOOBNNUE", 8);
         tr.version = (arch == 0) ? 2 : 3;
@@ -623,6 +714,12 @@ struct MetalTrainer {
         tr.king_buckets = K;
         tr.hidden_size = l1;
         tr.output_buckets = NUM_OUTPUT_BUCKETS;
+        if (threats) {
+            tr.version = 5;
+            tr.flags |= 8u;
+            tr.reserved[0] = static_cast<uint8_t>(threats);
+            tr.reserved[1] = static_cast<uint8_t>(thr_w / 64);
+        }
 
         FILE *f = std::fopen(out_path.c_str(), "wb");
         if (!f) {
@@ -631,11 +728,13 @@ struct MetalTrainer {
         }
         fwrite(q_ft_w.data(), sizeof(int16_t), n_ft, f);
         fwrite(q_ft_b.data(), sizeof(int16_t), l1, f);
+        fwrite(q_thr.data(), 1, n_thr, f);
         fwrite(q_out_w.data(), sizeof(int16_t), n_ow, f);
         fwrite(q_out_b.data(), sizeof(int16_t), NUM_OUTPUT_BUCKETS, f);
         fwrite(&tr, sizeof(GOOBTrailer), 1, f);
         fclose(f);
 
+        if (threats) std::printf("Threat set %d: %zu features x %u neurons, max|q|=%d (int8)\n", threats, n_thr / thr_w, thr_w, thr_max);
         std::printf("Exported %s | arch=%s L1=%u K=%u | clamped=%d | max|q_out_w|=%d (limit %d) | acc_bound=[%lld, %lld]\n",
                     out_path.c_str(), arch == 0 ? "SCReLU" : "PairwiseCReLU", l1, K, cl,
                     max_ow, FAST_OUT_W_LIMIT, (long long)min_lo, (long long)max_hi);
@@ -649,11 +748,13 @@ static float cpu_fwd_bwd_ref(
     const uint16_t *us_feats, const uint16_t *them_feats, const BatchMeta *meta,
     std::vector<float> &g_ft_eff, std::vector<float> &g_ft_bias,
     std::vector<float> &g_out_w, std::vector<float> &g_out_b,
-    std::vector<float> &out_preds
+    std::vector<float> &out_preds, size_t n_extra = 0, uint32_t W = 0
 ) {
     uint32_t out_dim = (arch == 0) ? (2 * l1) : l1;
     uint32_t H = l1 / 2;
-    g_ft_eff.assign(static_cast<size_t>(K) * NUM_FEATURES * l1, 0.0f);
+    g_ft_eff.assign(static_cast<size_t>(K) * NUM_FEATURES * l1 + n_extra, 0.0f);
+    const size_t kb = static_cast<size_t>(K) * NUM_FEATURES;
+    auto row = [&](uint32_t f, uint32_t &w) -> size_t { w = f < kb ? l1 : W; return f < kb ? f * static_cast<size_t>(l1) : kb * l1 + (f - kb) * W; };
     g_ft_bias.assign(l1, 0.0f);
     g_out_w.assign(NUM_OUTPUT_BUCKETS * out_dim, 0.0f);
     g_out_b.assign(NUM_OUTPUT_BUCKETS, 0.0f);
@@ -673,9 +774,11 @@ static float cpu_fwd_bwd_ref(
         for (uint32_t j = 0; j < cnt; j++) {
             uint32_t uf = us_feats[p * MAX_FEATS + j];
             uint32_t tf = them_feats[p * MAX_FEATS + j];
-            for (uint32_t i = 0; i < l1; i++) {
-                u[i] += ft_eff[uf * l1 + i];
-                t[i] += ft_eff[tf * l1 + i];
+            uint32_t w;
+            size_t ur = row(uf, w), tr = row(tf, w);
+            for (uint32_t i = 0; i < w; i++) {
+                u[i] += ft_eff[ur + i];
+                t[i] += ft_eff[tr + i];
             }
         }
 
@@ -740,9 +843,11 @@ static float cpu_fwd_bwd_ref(
         for (uint32_t j = 0; j < cnt; j++) {
             uint32_t uf = us_feats[p * MAX_FEATS + j];
             uint32_t tf = them_feats[p * MAX_FEATS + j];
-            for (uint32_t i = 0; i < l1; i++) {
-                g_ft_eff[uf * l1 + i] += du[i];
-                g_ft_eff[tf * l1 + i] += dt[i];
+            uint32_t w;
+            size_t ur = row(uf, w), tr = row(tf, w);
+            for (uint32_t i = 0; i < w; i++) {
+                g_ft_eff[ur + i] += du[i];
+                g_ft_eff[tr + i] += dt[i];
             }
         }
     }
@@ -751,11 +856,16 @@ static float cpu_fwd_bwd_ref(
 
 static bool run_self_test(const std::string &shader_path) {
     std::printf("=== Running Metal NNUE Trainer Self-Test ===\n");
-    struct TestCase { uint32_t arch; uint32_t l1; uint32_t K; float power; float scale_ratio; };
+    struct TestCase { uint32_t arch; uint32_t l1; uint32_t K; float power; float scale_ratio; int thr; uint32_t width; };
     TestCase cases[] = {
-        {0, 1024, 4, 2.0f, 1.0f},
-        {0, 1024, 4, 2.6f, 400.0f / 155.0f},
-        {1, 1536, 8, 2.6f, 400.0f / 155.0f},
+        {0, 1024, 4, 2.0f, 1.0f, 0, 0},
+        {0, 1024, 4, 2.0f, 1.0f, THR_ATTACKED, 0},
+        {0, 1024, 4, 2.0f, 1.0f, THR_TYPES, 0},
+        {0, 1024, 4, 2.0f, 1.0f, THR_TYPES, 512},
+        {0, 1024, 4, 2.0f, 1.0f, THR_TYPES, 256},
+        {0, 1024, 4, 2.0f, 1.0f, THR_FULL, 512},
+        {0, 1024, 4, 2.6f, 400.0f / 155.0f, 0, 0},
+        {1, 1536, 8, 2.6f, 400.0f / 155.0f, 0, 0},
     };
 
     // Synthetic 64 random legal-looking records
@@ -784,6 +894,8 @@ static bool run_self_test(const std::string &shader_path) {
         cfg.l1_size = tc.l1;
         cfg.king_buckets = tc.K;
         cfg.batch_size = 64;
+        cfg.threats = tc.thr;
+        cfg.thr_width = tc.width;
 
         MetalTrainer tr;
         if (!tr.init(cfg)) return false;
@@ -794,6 +906,8 @@ static bool run_self_test(const std::string &shader_path) {
         std::uniform_real_distribution<float> d(-0.2f, 0.2f);
         float *fb = static_cast<float *>([tr.buf_ft_buckets contents]);
         for (size_t i = 0; i < tc.K * NUM_FEATURES * tc.l1; i++) fb[i] = d(wrng) * 0.1f;
+        float *tw = static_cast<float *>([tr.buf_ft_eff contents]) + static_cast<size_t>(tc.K) * NUM_FEATURES * tc.l1;
+        for (size_t i = 0; i < tr.n_thr; i++) tw[i] = d(wrng) * 0.1f;
         float *bias = static_cast<float *>([tr.buf_ft_bias contents]);
         for (size_t i = 0; i < tc.l1; i++) bias[i] = 0.2f + d(wrng); // shift into (0, 1) active region
         float *ob = static_cast<float *>([tr.buf_out_b contents]);
@@ -803,7 +917,7 @@ static bool run_self_test(const std::string &shader_path) {
         uint16_t *us = static_cast<uint16_t *>([tr.buf_val_us contents]);
         uint16_t *th = static_cast<uint16_t *>([tr.buf_val_them contents]);
         BatchMeta *meta = static_cast<BatchMeta *>([tr.buf_val_meta contents]);
-        decode_batch(recs.data(), 64, us, th, meta, true, tc.K, 155.0f, 177.0f, 0.75f);
+        decode_batch(recs.data(), 64, us, th, meta, true, tc.K, 155.0f, 177.0f, 0.75f, false, tc.thr);
         std::memcpy([tr.buf_us[0] contents], us, 64 * MAX_FEATS * sizeof(uint16_t));
         std::memcpy([tr.buf_them[0] contents], th, 64 * MAX_FEATS * sizeof(uint16_t));
         std::memcpy([tr.buf_meta[0] contents], meta, 64 * sizeof(BatchMeta));
@@ -816,7 +930,7 @@ static bool run_self_test(const std::string &shader_path) {
             static_cast<const float *>([tr.buf_ft_bias contents]),
             static_cast<const float *>([tr.buf_out_w contents]),
             static_cast<const float *>([tr.buf_out_b contents]),
-            us, th, meta, g_fe, g_fb, g_ow, g_ob, cpu_preds
+            us, th, meta, g_fe, g_fb, g_ow, g_ob, cpu_preds, tr.n_thr, tr.thr_w
         );
 
         // GPU forward_val_sync check
@@ -837,6 +951,8 @@ static bool run_self_test(const std::string &shader_path) {
         tp.loss_power = tc.power;
         tp.inv_batch = 1.0f / 64.0f;
         tp.num_features = NUM_FEATURES;
+        tp.thr_base = tc.K * NUM_FEATURES;
+        tp.thr_width = tr.thr_w;
 
         std::memset([tr.buf_loss_accum contents], 0, [tr.buf_loss_accum length]);
         id<MTLCommandBuffer> cb = [tr.queue commandBuffer];
@@ -883,11 +999,11 @@ static bool run_self_test(const std::string &shader_path) {
         float d_ob = reduce_max_diff(g_ob, tr.buf_out_b_grad, NUM_OUTPUT_BUCKETS, true);
         float d_ow = reduce_max_diff(g_ow, tr.buf_out_w_grad, NUM_OUTPUT_BUCKETS * tr.out_dim, true);
         float d_fb = reduce_max_diff(g_fb, tr.buf_ft_bias_grad, tc.l1, true);
-        float d_fe = reduce_max_diff(g_fe, tr.buf_ft_eff_grad, tc.K * NUM_FEATURES * tc.l1, false);
+        float d_fe = reduce_max_diff(g_fe, tr.buf_ft_eff_grad, static_cast<uint32_t>(g_fe.size()), false);
         float d_loss = std::fabs(cpu_loss - gpu_loss);
 
-        std::printf("Case arch=%u L1=%u K=%u p=%.1f | pred_diff=%.2e loss_diff=%.2e | grad_diff: ob=%.2e ow=%.2e fb=%.2e fe=%.2e\n",
-                    tc.arch, tc.l1, tc.K, tc.power, max_pred_diff, d_loss, d_ob, d_ow, d_fb, d_fe);
+        std::printf("Case thr=%d/%u arch=%u L1=%u K=%u p=%.1f | pred_diff=%.2e loss_diff=%.2e | grad_diff: ob=%.2e ow=%.2e fb=%.2e fe=%.2e\n",
+                    tc.thr, tr.thr_w, tc.arch, tc.l1, tc.K, tc.power, max_pred_diff, d_loss, d_ob, d_ow, d_fb, d_fe);
 
         if (max_pred_diff > 1e-5f || d_loss > 1e-5f || d_ob > 1e-4f || d_ow > 1e-4f || d_fb > 1e-4f || d_fe > 1e-4f) {
             std::fprintf(stderr, "FAIL: CPU vs Metal mismatch!\n");
@@ -896,7 +1012,7 @@ static bool run_self_test(const std::string &shader_path) {
 
         // Finite-difference check on cpu_fwd_bwd_ref (confirms gradient calculus itself!)
         const float eps = 1e-3f;
-        std::vector<float> fe_copy(static_cast<size_t>(tc.K) * NUM_FEATURES * tc.l1);
+        std::vector<float> fe_copy(static_cast<size_t>(tc.K) * NUM_FEATURES * tc.l1 + tr.n_thr);
         std::memcpy(fe_copy.data(), [tr.buf_ft_eff contents], fe_copy.size() * sizeof(float));
         std::vector<float> fb_copy(tc.l1);
         std::memcpy(fb_copy.data(), [tr.buf_ft_bias contents], tc.l1 * sizeof(float));
@@ -912,20 +1028,21 @@ static bool run_self_test(const std::string &shader_path) {
             uint32_t ow_idx = meta[0].bucket * tr.out_dim + (idx % tr.out_dim);
             float orig = ow_copy[ow_idx];
             ow_copy[ow_idx] = orig + eps;
-            float lp = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec);
+            float lp = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec, tr.n_thr, tr.thr_w);
             ow_copy[ow_idx] = orig - eps;
-            float lm = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec);
+            float lm = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec, tr.n_thr, tr.thr_w);
             ow_copy[ow_idx] = orig;
             float fd = (lp - lm) / (2.0f * eps);
             max_fd_err = std::max(max_fd_err, std::fabs(fd - g_ow[ow_idx]));
         }
         for (int j = 0; j < 3; j++) {
-            uint32_t fi = us[j] * tc.l1 + (j * 137) % tc.l1;
+            uint32_t f = us[(tc.thr && j) ? meta[0].feat_count - j : j], kb = tc.K * NUM_FEATURES;
+            size_t fi = f < kb ? static_cast<size_t>(f) * tc.l1 + (j * 137) % tc.l1 : static_cast<size_t>(kb) * tc.l1 + static_cast<size_t>(f - kb) * tr.thr_w + (j * 137) % tr.thr_w;
             float orig = fe_copy[fi];
             fe_copy[fi] = orig + eps;
-            float lp = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec);
+            float lp = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec, tr.n_thr, tr.thr_w);
             fe_copy[fi] = orig - eps;
-            float lm = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec);
+            float lm = cpu_fwd_bwd_ref(64, tc.l1, tc.K, tc.arch, tc.scale_ratio, tc.power, fe_copy.data(), fb_copy.data(), ow_copy.data(), ob_copy.data(), us, th, meta, t1, t2, t3, t4, tp_vec, tr.n_thr, tr.thr_w);
             fe_copy[fi] = orig;
             float fd = (lp - lm) / (2.0f * eps);
             max_fd_err = std::max(max_fd_err, std::fabs(fd - g_fe[fi]));
@@ -1076,7 +1193,7 @@ static double eval_val_mse(MetalTrainer &tr, const Config &cfg, const ValDataset
     for (uint64_t off = 0; off < n; off += B) {
         uint32_t cnt = static_cast<uint32_t>(std::min<uint64_t>(B, n - off));
         decode_batch(vd.recs.data() + off, cnt, us, th, meta, cfg.mirror, cfg.king_buckets,
-                     cfg.cp_scale, cfg.base_cp_scale, cfg.wdl_lambda, pure_eval);
+                     cfg.cp_scale, cfg.base_cp_scale, cfg.wdl_lambda, pure_eval, cfg.threats);
         tr.forward_val_sync(cnt, scale_ratio, preds.data());
         for (uint32_t i = 0; i < cnt; i++) {
             double d = static_cast<double>(preds[i]) - static_cast<double>(meta[i].target);
@@ -1096,6 +1213,10 @@ int main(int argc, char **argv) {
             else if (a == "--val" && i + 1 < argc) cfg.val_paths.push_back(argv[++i]);
             else if (a == "--out-dir" && i + 1 < argc) cfg.out_dir = argv[++i];
             else if (a == "--resume" && i + 1 < argc) cfg.resume_path = argv[++i];
+            else if (a == "--threats" && i + 1 < argc) cfg.threats = std::atoi(argv[++i]);
+            else if (a == "--thr-width" && i + 1 < argc) cfg.thr_width = std::atoi(argv[++i]);
+            else if (a == "--thr-lr-scale" && i + 1 < argc) cfg.thr_lr_scale = std::strtof(argv[++i], nullptr);
+            else if (a == "--init-from" && i + 1 < argc) cfg.init_path = argv[++i];
             else if (a == "--shader" && i + 1 < argc) cfg.shader_path = argv[++i];
             else if (a == "--arch" && i + 1 < argc) {
                 std::string v = argv[++i];
@@ -1147,6 +1268,10 @@ int main(int argc, char **argv) {
         if (cfg.ft_lr_scale < 0.0f) {
             cfg.ft_lr_scale = (cfg.king_buckets > 1) ? 0.5f : 1.0f;
         }
+        if (cfg.thr_width && cfg.thr_width != 256 && cfg.thr_width != 512 && cfg.thr_width != cfg.l1_size) {
+            std::fprintf(stderr, "FATAL: --thr-width must be 256, 512 or --l1\n");
+            return 1;
+        }
         mkdir_p(cfg.out_dir);
 
         MetalTrainer tr;
@@ -1164,9 +1289,18 @@ int main(int argc, char **argv) {
                 return 1;
             }
             std::printf("Resumed from %s at step %llu\n", cfg.resume_path.c_str(), (unsigned long long)start_step);
+        } else if (!cfg.init_path.empty()) {
+            uint64_t s0 = 0, r0 = 0;
+            if (!tr.load_checkpoint(cfg.init_path, s0, r0, true)) {
+                std::fprintf(stderr, "FATAL: Failed to warm start from %s\n", cfg.init_path.c_str());
+                return 1;
+            }
+            std::printf("Warm start from %s (weights only)\n", cfg.init_path.c_str());
         } else {
             tr.init_weights(run_seed);
         }
+        if (cfg.threats) std::printf("Threat set %d: %u features, up to %u inputs per side, lr x%.2f, %u neurons\n",
+                                     cfg.threats, threat_dims(cfg.threats), MAX_FEATS, cfg.thr_lr_scale, tr.thr_w);
 
         FILE *train_fp = std::fopen(cfg.train_path.c_str(), "rb");
         if (!train_fp) {
@@ -1246,7 +1380,7 @@ int main(int argc, char **argv) {
                 uint16_t *th = static_cast<uint16_t *>([tr.buf_them[s] contents]);
                 BatchMeta *meta = static_cast<BatchMeta *>([tr.buf_meta[s] contents]);
                 decode_batch(raw.data(), cfg.batch_size, us, th, meta, cfg.mirror, cfg.king_buckets,
-                             cfg.cp_scale, cfg.base_cp_scale, cfg.wdl_lambda);
+                             cfg.cp_scale, cfg.base_cp_scale, cfg.wdl_lambda, false, cfg.threats);
 
                 {
                     std::lock_guard<std::mutex> lk(mtx);
@@ -1319,6 +1453,8 @@ int main(int argc, char **argv) {
             tp.clip_limit = cfg.clip_limit;
             tp.num_features = NUM_FEATURES;
             tp.ft_lr_scale = cfg.ft_lr_scale;
+            tp.thr_base = cfg.king_buckets * NUM_FEATURES;
+            tp.thr_width = tr.thr_w;
 
             id<MTLCommandBuffer> cb = tr.encode_step(s, tp);
 

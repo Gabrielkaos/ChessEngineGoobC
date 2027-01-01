@@ -23,6 +23,8 @@ if file_size >= 48:
         _, ver, flags, kb, hs, ob, _ = struct.unpack("<8sIIIII20s", trailer)
         MIRROR = bool(flags & 1)
         KING_BUCKETS = int(kb)
+        if flags & 8:
+            raise SystemExit(f"{NET_PATH}: threat-input net (GOOBNNUE v{ver}); this test only knows piece inputs.")
 
 with open(NET_PATH, "rb") as f:
     feat_w_raw = np.frombuffer(f.read(KING_BUCKETS * 768 * 1024 * 2), dtype=np.int16).reshape(KING_BUCKETS * 768, 1024)

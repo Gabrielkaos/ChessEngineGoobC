@@ -182,6 +182,9 @@ class QuantNet:
                 self.king_buckets = int(kb)
                 self.hidden_size = int(hs)
                 self.output_buckets = int(ob)
+                if flags & 8:
+                    raise SystemExit(f"{path}: GOOBNNUE v{ver} net with threat inputs. This script only "
+                                     "knows piece inputs; compare a normal build with a -DNNUE_NO_SIMD build instead.")
 
         n_ft = self.king_buckets * INPUTS
         n_shorts = n_ft * HIDDEN + HIDDEN + BUCKETS * 2 * HIDDEN + BUCKETS
